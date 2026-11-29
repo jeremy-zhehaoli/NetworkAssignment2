@@ -13,8 +13,10 @@ public class SocketsTCPClient : MonoBehaviour
     public string serverIp = "127.0.0.1";
     public int port = 9050;
     public string userName = "Player";
-    public bool autoStart = true;
 
+    private string m_sessionToken = "";
+    private bool m_chatReady = false;
+    private volatile bool m_connectionEnded = false;
 
     const int MaxPacketSize = 64 * 1024;
 
@@ -24,27 +26,13 @@ public class SocketsTCPClient : MonoBehaviour
     readonly List<string> m_log = new List<string>();
     readonly HashSet<int> m_warned = new HashSet<int>();
     volatile bool m_running;
-    string m_playerList = "";
-    string m_roomInfo = "";
-    string m_joinError = "";
 
     //Chat
-    public string messageInput;
+    private string messageInput = "";
     readonly List<string> m_chatHistory = new List<string>();
     Vector2 m_chatScroll;
 
-    //Cube
-    [SerializeField] Transform m_cube;
-    Quaternion recievedRot;
-
     public bool IsRunning { get { return m_running; } }
-
-    void Start()
-    {
-        Application.runInBackground = true;   // or the window without focus is paused
-        ParseCommandLine();
-        if (autoStart) StartNetwork();
-    }
 
     public void StartNetwork()
     {
@@ -53,21 +41,49 @@ public class SocketsTCPClient : MonoBehaviour
         StartThread(ClientThread);
     }
 
+    public void ConnectChat(string ip,string playerName,string sessionToken)
+    {
+        if (m_running)
+            return;
+
+        serverIp = ip;
+        userName = playerName;
+        m_sessionToken = sessionToken;
+
+        m_chatReady = false;
+        m_connectionEnded = false;
+
+        StartNetwork();
+    }
+
+    public void DisconnectChat()
+    {
+        Disconnect();
+    }
+
     // Closing the socket is what unblocks the thread waiting in Receive() (slide 14).
     public void Disconnect()
     {
         if (!m_running) return;
-        m_running = false;
-        m_playerList = "";
-        m_roomInfo = "";
 
-        CloseSocket(m_connection); m_connection = null;
+        m_running = false;
+        m_chatReady = false;
+
+        CloseSocket(m_connection);
+        m_connection = null;
 
         Thread[] threads;
+
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
-        Log("[CLIENT] Disconnected");
+        while (m_inbox.TryDequeue(out _))
+        {
+        }
+
+        m_connectionEnded = false;
+
+        Log("[TCP CLIENT] Disconnected");
     }
 
     void OnDestroy() { Disconnect(); }
@@ -78,26 +94,38 @@ public class SocketsTCPClient : MonoBehaviour
         byte[] data;
         while (m_inbox.TryDequeue(out data)) { OnPacketReceived(data); }
 
-        m_cube.transform.rotation = recievedRot;
+        if (m_connectionEnded && m_running)
+        {
+            Disconnect();
+        }
     }
 
     void ClientThread()
     {
-        try { m_connection = StartClient(); }                                       
+        try
+        {
+            Socket connection = StartClient();
+
+            if (connection == null || !m_running)
+                return;
+
+            Log("[TCP CLIENT] Connected to " + serverIp + ":" + port);
+
+            OnConnected();
+
+            ReceiveLoop(connection);
+        }
         catch (SocketException e)
         {
-            Log("[CLIENT] Could not connect: " + e.SocketErrorCode +
-                (e.SocketErrorCode == SocketError.ConnectionRefused
-                    ? " (nobody is listening on " + serverIp + ":" + port + ", slide 34)" : ""));
-            return;
+            Log("[TCP CLIENT] Connection failed: " + e.SocketErrorCode);
         }
-
-        if (m_connection == null) { WarnTodo(1, "StartClient() returned null"); return; }
-        Log("[CLIENT] Connected to " + serverIp + ":" + port);
-
-        OnConnected();                                                              
-        ReceiveLoop(m_connection);
-        Log("[CLIENT] Connection closed");
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            m_connectionEnded = true;
+        }
     }
 
     public void SendPacket(byte[] payload)
@@ -124,7 +152,7 @@ public class SocketsTCPClient : MonoBehaviour
 
     public void SendChat()
     {
-        if (!m_running)
+        if (!m_running || !m_chatReady)
             return;
 
         string message = (messageInput ?? "").Trim();
@@ -175,46 +203,17 @@ public class SocketsTCPClient : MonoBehaviour
     {
         string text = Encoding.UTF8.GetString(data);
 
-        if (text.StartsWith("ROOM:"))
+        if (text == "CHAT_READY:")
         {
-            m_roomInfo = text.Substring("ROOM:".Length);
+            m_chatReady = true;
+
+            Log("[TCP CLIENT] Chat connected");
         }
-
-
-        if (text.StartsWith("FULL:"))
-        {
-            m_joinError = text.Substring("FULL:".Length).Trim();
-
-            Log("[CLIENT] Join rejected: " + m_joinError);
-
-            Disconnect();
-
-            return;
-        }
-
-        if (!text.StartsWith("ROT:")) 
-        {
-            Log("[CLIENT] Received: " + text);
-        }//The logs from the rotation would saturate the screen, it's not important
-        
-        if (text.StartsWith("PLAYERS:"))
-        {
-            m_playerList = text.Substring("PLAYERS:".Length);
-        }
-        
-        else if (text.StartsWith("ROT:"))
-        {
-            string rotationText = text.Replace("ROT:", "");
-            string[] coordinates = rotationText.Split(',');
-            if(float.TryParse(coordinates[0], out float x) && float.TryParse(coordinates[1], out float y) && float.TryParse(coordinates[2], out float z))
-            {
-                recievedRot = Quaternion.Euler(x, y, z);
-            }
-        }
-
         else if (text.StartsWith("CHAT:"))
         {
-            string message = text.Substring(5);
+            string message = text.Substring(
+                "CHAT:".Length
+            );
 
             AddChatLine(message);
         }
@@ -247,92 +246,8 @@ public class SocketsTCPClient : MonoBehaviour
         Log("[TODO " + number + "] not done yet: " + detail);
     }
 
-    void ParseCommandLine()
-    {
-        string[] args = Environment.GetCommandLineArgs();
-        for (int i = 0; i < args.Length; i++)
-        {
-            if (args[i] == "-ip" && i + 1 < args.Length) serverIp = args[++i];
-            else if (args[i] == "-port" && i + 1 < args.Length) int.TryParse(args[++i], out port);
-            else if (args[i] == "-name" && i + 1 < args.Length) userName = args[++i];
-            else if (args[i] == "-autostart") autoStart = true;
-            else if (args[i] == "-noautostart") autoStart = false;
-        }
-    }
-
     void OnGUI()
     {
-        GUILayout.BeginArea(new Rect(10, 10, 450, 400));
-
-        GUILayout.Label("TCP CLIENT");
-
-        if (!m_running)
-        {
-            GUILayout.Label("Player Name:");
-            userName = GUILayout.TextField(userName, GUILayout.Width(200));
-
-            GUILayout.Label("Server IP:");
-            serverIp = GUILayout.TextField(serverIp, GUILayout.Width(200));
-
-            GUILayout.Space(10);
-
-            if (GUILayout.Button("Join Game", GUILayout.Width(150)))
-            {
-                m_joinError = "";
-                StartNetwork();
-            }
-
-            if (!string.IsNullOrEmpty(m_joinError))
-            {
-                GUILayout.Space(10);
-                GUILayout.Label("Join failed: " + m_joinError);
-            }
-        }
-        else
-        {
-            GUILayout.Label("WAITING ROOM");
-            GUILayout.Label("Players: " + (string.IsNullOrEmpty(m_roomInfo) ? "Loading..." : m_roomInfo));
-            GUILayout.Label("Connecting / Connected to " + serverIp);
-
-            GUILayout.Space(10);
-            GUILayout.Label("PLAYERS:");
-
-            if (string.IsNullOrEmpty(m_playerList))
-            {
-                GUILayout.Label("No players");
-            }
-            else
-            {
-                string[] players = m_playerList.Split(',');
-
-                foreach (string player in players)
-                {
-                    if (!string.IsNullOrWhiteSpace(player))
-                    {
-                        GUILayout.Label("- " + player.Trim());
-                    }
-                }
-            }
-            GUILayout.Space(10);
-
-            if (GUILayout.Button("Disconnect", GUILayout.Width(150)))
-            {
-                Disconnect();
-            }
-        }
-
-        GUILayout.Space(10);
-
-        lock (m_log)
-        {
-            for (int i = Mathf.Max(0, m_log.Count - 4);
-                 i < m_log.Count; i++)
-            {
-                GUILayout.Label(m_log[i]);
-            }
-        }
-
-        GUILayout.EndArea();
         DrawChatPanel();
     }
 
@@ -365,7 +280,7 @@ public class SocketsTCPClient : MonoBehaviour
 
         GUILayout.BeginArea(chatRect, GUI.skin.box);
 
-        GUILayout.Label("CHAT ROOM");
+        GUILayout.Label(m_chatReady? "CHAT ROOM (TCP Connected)": "CHAT ROOM (Connecting...)");
 
         m_chatScroll = GUILayout.BeginScrollView(
             m_chatScroll,
@@ -389,10 +304,16 @@ public class SocketsTCPClient : MonoBehaviour
             GUILayout.ExpandWidth(true)
         );
 
+        bool previousEnabled = GUI.enabled;
+
+        GUI.enabled = previousEnabled && m_chatReady;
+
         if (GUILayout.Button("Send", GUILayout.Width(60)))
         {
             SendChat();
         }
+
+        GUI.enabled = previousEnabled;
 
         GUILayout.EndHorizontal();
 
@@ -401,24 +322,32 @@ public class SocketsTCPClient : MonoBehaviour
 
     Socket StartClient()
     {
-        Socket socket = new Socket(
-            AddressFamily.InterNetwork,
-            SocketType.Stream,
-            ProtocolType.Tcp);
+        Socket socket = new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
 
-        socket.Connect(
-            new IPEndPoint(
-                IPAddress.Parse(serverIp),
-                port
-            )
-        );
+        m_connection = socket;
 
-        return socket;   
+        try
+        {
+            if (!m_running)
+            {
+                CloseSocket(socket);
+                return null;
+            }
+
+            socket.Connect(new IPEndPoint(IPAddress.Parse(serverIp),port));
+
+            return socket;
+        }
+        catch
+        {
+            CloseSocket(socket);
+            throw;
+        }
     }
 
     void OnConnected()
     {
-        SendString("JOIN:" + userName);
+        SendString("CHAT_JOIN:" + m_sessionToken);
 
     }
 

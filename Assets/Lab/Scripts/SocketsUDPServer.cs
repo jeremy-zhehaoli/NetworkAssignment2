@@ -73,6 +73,47 @@ public class SocketsUDPServer : MonoBehaviour
     public bool IsRunning { get { return m_running; } }
     public int ClientCount { get { lock (m_knownClients) return m_knownClients.Count; } }
 
+    // TCP chat integration
+    [SerializeField] private SocketsTCPServer tcpChatServer;
+    private readonly Dictionary<EndPoint, string>
+        m_chatSessions = new Dictionary<EndPoint, string>();
+
+    private void SendChatSession(EndPoint client)
+    {
+        if (!m_playerNames.ContainsKey(client))
+            return;
+
+        if (!m_chatSessions.TryGetValue(client, out string token))
+        {
+            token = Guid.NewGuid().ToString("N");
+
+            m_chatSessions[client] = token;
+        }
+
+        SendString("SESSION:" + token, client);
+    }
+
+    public bool TryResolveChatSession(string token, out EndPoint client)
+    {
+        client = null;
+
+        foreach (var entry in m_chatSessions)
+        {
+            if (entry.Value == token && m_knownClients.Contains(entry.Key))
+            {
+                client = entry.Key;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public bool TryGetChatPlayerName(EndPoint client, out string playerName)
+    {
+        return m_playerNames.TryGetValue(client, out playerName);
+    }
+
     void Start()
     {
         Application.runInBackground = true;
@@ -83,14 +124,28 @@ public class SocketsUDPServer : MonoBehaviour
     public void StartNetwork()
     {
         if (m_running) return;
+
         m_running = true;
+
         StartThread(ServerThread);
+
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.StartChat(this);
+        }
     }
 
     public void Disconnect()
     {
         if (!m_running) return;
         m_running = false;
+
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.Disconnect();
+        }
+
+        m_chatSessions.Clear();
 
         foreach (GameObject cube in m_playerCubes.Values)
         {
@@ -481,23 +536,6 @@ public class SocketsUDPServer : MonoBehaviour
         Broadcast(message);
     }
 
-    void BroadcastMessage(string player, string message) 
-    {
-        string text = "CHAT:" + player + ": " + message;
-        EndPoint[] targets;
-
-        lock(m_knownClients)
-        {
-            targets = m_knownClients.ToArray();
-
-        }
-        foreach (EndPoint target in targets)
-        {
-            SendString(text, target);
-        }
-
-    }
-
     void OnPacketReceived(byte[] data, EndPoint from)
     {
         MsgType type = Serializer.GetMessageType(data);
@@ -519,6 +557,8 @@ public class SocketsUDPServer : MonoBehaviour
                     if (m_knownClients.Contains(from))
                     {
                         SendString("PONG:", from);
+
+                        SendChatSession(from);
                     }
 
                     return;
@@ -570,20 +610,8 @@ public class SocketsUDPServer : MonoBehaviour
                     Log("[SERVER] Player joined: " + playerName);
 
                     BroadcastPlayerList();
-                }
-                else if (text.StartsWith("CHAT:"))
-                {
-                    string message = text.Substring("CHAT:".Length).Trim();
 
-                    string playerName = "ERRORNoNameFound";
-
-                    if (m_playerNames.TryGetValue(from, out string name))
-                    {
-                        playerName = name;
-                    }
-                    BroadcastMessage(playerName, message);
-
-
+                    SendChatSession(from);
                 }
                 break;
 
@@ -648,6 +676,13 @@ public class SocketsUDPServer : MonoBehaviour
 
         if (!removed)
             return;
+
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.DisconnectPlayer(client);
+        }
+
+        m_chatSessions.Remove(client);
 
         if (m_playerCubes.TryGetValue(client, out GameObject cube))
         {

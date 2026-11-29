@@ -55,9 +55,8 @@ public class SocketsUDPClient : MonoBehaviour
     string m_roomInfo = "";
     string m_joinError = "";
 
-    //Chat
-    public string messageInput = "";
-    List<string> m_chat = new List<string>();
+    // TCP chat integration
+    [SerializeField] private SocketsTCPClient tcpChatClient;
 
     // Player spawning
     [SerializeField] private GameObject playerPrefab;
@@ -102,6 +101,11 @@ public class SocketsUDPClient : MonoBehaviour
         if (!m_running) return;
         m_running = false;
         m_joinConfirmed = false;
+
+        if (tcpChatClient != null)
+        {
+            tcpChatClient.DisconnectChat();
+        }
 
         if (m_localPlayerCube != null)
         {
@@ -248,11 +252,7 @@ public class SocketsUDPClient : MonoBehaviour
     {
         SendPacket(Serializer.SerializeText(text));
     }
-    public void SendChat()
-    {
-        SendString("CHAT:" + messageInput);
-        messageInput = "";
-    }
+    
     void ReceiveLoop()
     {
         byte[] buffer = new byte[MaxPacketSize];
@@ -281,6 +281,7 @@ public class SocketsUDPClient : MonoBehaviour
 
             if (received < 0) { WarnTodo(5, "ReceiveRaw() is not implemented yet"); return; }
             if (received == 0) continue;
+            if (!from.Equals(m_serverEndPoint)) continue;
 
             byte[] payload = new byte[received];
             Array.Copy(buffer, payload, received);
@@ -298,6 +299,23 @@ public class SocketsUDPClient : MonoBehaviour
         {
             case MsgType.Text:
                 string text = Serializer.DeserializeText(data);
+
+                if (text.StartsWith("SESSION:"))
+                {
+                    string token = text.Substring("SESSION:".Length);
+
+                    if (string.IsNullOrEmpty(token))
+                        return;
+
+                    m_joinConfirmed = true;
+
+                    if (tcpChatClient != null && !tcpChatClient.IsRunning)
+                    {
+                        tcpChatClient.ConnectChat(serverIp,userName,token);
+                    }
+
+                    return;
+                }
 
                 if (text.StartsWith("PONG:"))
                 {
@@ -359,15 +377,7 @@ public class SocketsUDPClient : MonoBehaviour
                     m_playerList = text.Substring("PLAYERS:".Length);
                     m_joinConfirmed = true;
                 }
-                if (text.StartsWith("CHAT:"))
-                {
-                    m_chat.Add(text.Substring("CHAT:".Length));
-                    if (m_chat.Count > 5)
-                    {
-                        m_chat.RemoveAt(0);
-                    }
-                    break;
-                }
+                
                 break;
             case MsgType.Player:
                 break;
@@ -516,19 +526,6 @@ public class SocketsUDPClient : MonoBehaviour
                     }
                 }
                 GUILayout.Space(10);
-
-
-                GUILayout.Label("CHAT");
-                foreach (string message in m_chat)
-                {
-                    GUILayout.Label(message);
-                }
-                messageInput = GUILayout.TextField(messageInput);
-                if (GUILayout.Button("Send", GUILayout.Width(150)))
-                {
-                    SendChat();
-                }
-    
             }
             else
             {
