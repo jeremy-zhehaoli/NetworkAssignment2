@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public class SocketsTCPServer : MonoBehaviour
 {
@@ -29,6 +30,8 @@ public class SocketsTCPServer : MonoBehaviour
     string messageInput = "";
     readonly List<string> m_chatHistory = new List<string>();
     Vector2 m_chatScroll;
+    private bool m_chatOpen = false;
+    private bool m_focusChatInput = false;
     readonly HashSet<int> m_warned = new HashSet<int>();
     volatile bool m_running;
     public bool IsRunning { get { return m_running; } }
@@ -237,9 +240,66 @@ public class SocketsTCPServer : MonoBehaviour
     // In the deliverable you replace it with your own scenes and UI.
     void OnGUI()
     {
-        DrawChatPanel();
-    }
+        if (!m_running)
+            return;
 
+        bool inGame = SceneManager.GetActiveScene().name == "GameScene";
+
+        if (!inGame)
+        {
+            DrawChatPanel();
+            return;
+        }
+
+        Event e = Event.current;
+
+        if (e.type == EventType.KeyDown)
+        {
+            if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+            {
+                if (!m_chatOpen)
+                {
+                    m_chatOpen = true;
+                    m_focusChatInput = true;
+                }
+                else
+                {
+                    SendChat();
+
+                    m_chatOpen = false;
+
+                    GUI.FocusControl(null);
+                    GUIUtility.keyboardControl = 0;
+                }
+
+                e.Use();
+                return;
+            }
+
+            if (e.keyCode == KeyCode.Escape && m_chatOpen)
+            {
+                m_chatOpen = false;
+
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+
+                e.Use();
+                return;
+            }
+        }
+
+        if (m_chatOpen)
+        {
+            DrawChatPanel();
+        }
+        else
+        {
+            GUI.Label(
+                new Rect(Screen.width - 210, 10, 200, 30),
+                "Press Enter to chat"
+            );
+        }
+    }
 
     void DrawChatPanel()
     {
@@ -275,11 +335,20 @@ public class SocketsTCPServer : MonoBehaviour
 
         GUILayout.BeginHorizontal();
 
+        GUI.SetNextControlName("ChatInput");
+
         messageInput = GUILayout.TextField(
             messageInput,
             160,
             GUILayout.ExpandWidth(true)
         );
+
+        if (m_focusChatInput && Event.current.type == EventType.Repaint)
+        {
+            GUI.FocusControl("ChatInput");
+
+            m_focusChatInput = false;
+        }
 
         if (GUILayout.Button("Send", GUILayout.Width(60)))
         {

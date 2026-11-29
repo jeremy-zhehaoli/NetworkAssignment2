@@ -449,6 +449,11 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnGUI()
     {
+        if (gameStarted && SceneManager.GetActiveScene().name == "GameScene")
+        {
+            return;
+        }
+
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
 
         GUILayout.Label("UDP CLIENT");
