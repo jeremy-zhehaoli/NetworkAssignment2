@@ -155,6 +155,7 @@ MonoBehaviour:
   messageInput: 
   m_prefabs:
   - {fileID: 2031601511783697134, guid: 73ee6fbfc3bc79449bd8ecfd480215e2, type: 3}
+  - {fileID: 8305865744581439200, guid: 70a6d9d5bb3dc0e478a8e713b37873f7, type: 3}
   m_localPlayerCube: {fileID: 817341405}
   m_serverNpcCube: {fileID: 564075900}
   m_secondsBetweenUpdate: 0.01

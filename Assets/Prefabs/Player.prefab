@@ -54,12 +54,22 @@ MonoBehaviour:
   m_GameObject: {fileID: 2031601511783697134}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 33e30e627eb73ca4cbbfbf777fa5b78a, type: 3}
+  m_Script: {fileID: 11500000, guid: fd82a8cc48e74a7e876fc841701438c7, type: 3}
   m_Name: 
-  m_EditorClassIdentifier: Assembly-CSharp::NetObj
+  m_EditorClassIdentifier: Assembly-CSharp::NetPlayer
   id: 0
   prefabType: 0
   isMine: 0
+  health: 100
+  kills: 0
+  deaths: 0
+  slot: 0
+  playerName: 
+  respawnCount: 0
+  respawnPosition: {x: 0, y: 0, z: 0}
+  fireCooldown: 0.25
+  invulnerableAfterRespawn: 1.5
+  respawnAckTimeout: 2
 --- !u!114 &4117342495968993263
 MonoBehaviour:
   m_ObjectHideFlags: 0

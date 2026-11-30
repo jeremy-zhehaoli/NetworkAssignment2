@@ -43,6 +43,27 @@ public static class Serializer
     }
     #endregion
 
+    #region Shoot
+    public static byte[] SerializeShoot(Vector3 direction)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+        writer.Write((byte)MsgType.Shoot);
+        writer.Write(direction.x);
+        writer.Write(direction.z);
+        return stream.ToArray();
+    }
+
+    public static Vector3 DeserializeShoot(byte[] data)
+    {
+        BinaryReader reader = new BinaryReader(new MemoryStream(data));
+        reader.ReadByte();
+        float x = reader.ReadSingle();
+        float z = reader.ReadSingle();
+        return new Vector3(x, 0f, z);
+    }
+    #endregion
+
     #region Messages
     public static MsgType GetMessageType(byte[] data)
     {

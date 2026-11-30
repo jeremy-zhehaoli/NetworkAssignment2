@@ -151,13 +151,15 @@ MonoBehaviour:
   port: 9050
   serverName: MyServer
   autoStart: 0
-  maxPlayers: 2
+  maxPlayers: 4
   m_prefabs:
   - {fileID: 2031601511783697134, guid: 73ee6fbfc3bc79449bd8ecfd480215e2, type: 3}
+  - {fileID: 8305865744581439200, guid: 70a6d9d5bb3dc0e478a8e713b37873f7, type: 3}
   m_spawnPositions:
   - {x: -2, y: 1, z: 0}
   - {x: 2, y: 1, z: 0}
   - {x: 0, y: 1, z: 2}
+  - {x: 0, y: 1, z: -2}
   m_cube: {fileID: 516879146}
   m_clientCube: {fileID: 257610210}
   m_secondsBetweenUpdate: 0.01

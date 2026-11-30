@@ -37,8 +37,13 @@ public class SocketsUDPServer : MonoBehaviour
 
     //WorldReplication
     const byte m_prefabType = 0;
+    const byte m_bulletPrefabType = 1;
     [SerializeField] GameObject[] m_prefabs; //[0] has to be player
-    [SerializeField] Vector3[] m_spawnPositions = { new Vector3(-2f, 1f, 0f), new Vector3(2f, 1f, 0f), new Vector3(0f, 1f, 2f) };
+    [SerializeField] Vector3[] m_spawnPositions = { new Vector3(-2f, 1f, 0f), new Vector3(2f, 1f, 0f), new Vector3(0f, 1f, 2f), new Vector3(0f, 1f, -2f) };
+
+    [SerializeField] float m_bulletSpeed = 15f;
+    [SerializeField] float m_bulletSpawnDistance = 0.6f;
+    [SerializeField] float m_bulletHeight = 0.25f;
     LinkingContext m_linking = new LinkingContext();
     ReplicationManagerServer m_replication;
     readonly Dictionary<EndPoint, int> m_clientNetId = new Dictionary<EndPoint, int>();   
@@ -135,6 +140,16 @@ public class SocketsUDPServer : MonoBehaviour
         {
             GameObject player = SpawnPlayer(GetSpawnPosition(i));
             if (player == null) continue;
+
+            NetPlayer netPlayer = player.GetComponent<NetPlayer>();
+            if (netPlayer != null)
+            {
+                string playerName;
+                lock (m_knownClients) { m_playerNames.TryGetValue(clients[i], out playerName); }
+                netPlayer.playerName = playerName;
+                netPlayer.slot = (byte)Mathf.Min(i, ScoreboardUI.MaxSlots - 1);
+                netPlayer.respawnPosition = player.transform.position;
+            }
 
             int netId = player.GetComponent<NetObject>().id;
             m_clientNetId[clients[i]] = netId;
@@ -637,12 +652,23 @@ public class SocketsUDPServer : MonoBehaviour
                     if (player == null) break;
 
                     PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
+                    Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
+
+                    NetPlayer netPlayer = player.GetComponent<NetPlayer>();
+                    if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
+
                     player.transform.SetPositionAndRotation
                         (
-                        new Vector3(dto.Posx, dto.Posy, dto.Posz),
+                        newPosition,
                         Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
                         );
 
+                    break;
+                }
+
+                case MsgType.Shoot:
+                {
+                    HandleShoot(from, Serializer.DeserializeShoot(data));
                     break;
                 }
 
@@ -654,6 +680,79 @@ public class SocketsUDPServer : MonoBehaviour
         
 
 
+    }
+
+
+    void HandleShoot(EndPoint from, Vector3 direction)
+    {
+        if (!m_worldReady) return;
+
+        int netId;
+        if (!m_clientNetId.TryGetValue(from, out netId)) return;
+
+        GameObject playerGo = m_linking.Find(netId);
+        if (playerGo == null) return;
+        NetPlayer shooter = playerGo.GetComponent<NetPlayer>();
+        if (shooter == null || !shooter.CanShoot()) return;
+
+        direction.y = 0f;
+        if (direction.sqrMagnitude < 0.0001f) direction = playerGo.transform.forward;
+        direction.Normalize();
+
+        Vector3 position = playerGo.transform.position + direction * m_bulletSpawnDistance + Vector3.up * m_bulletHeight;
+
+        GameObject bulletGo = SpawnOnServer(m_bulletPrefabType, position);
+        if (bulletGo == null) return;
+
+        bulletGo.transform.rotation = Quaternion.LookRotation(direction);
+        NetBullet bullet = bulletGo.GetComponent<NetBullet>();
+        bullet.server = this;
+        bullet.ownerId = netId;
+        bullet.direction = direction;
+        bullet.speed = m_bulletSpeed;
+    }
+
+    public void OnBulletHit(NetBullet bullet, NetPlayer victim)
+    {
+        int ownerId = bullet.ownerId;
+        int damage = 25;
+        Bullet bulletLogic = bullet.GetComponent<Bullet>();
+        if (bulletLogic != null) damage = bulletLogic.damage;
+
+        DestroyOnServer(bullet.id);
+
+        if (victim == null) return;
+
+        bool killed = victim.TakeDamage(damage);
+        if (!killed) return;
+
+        GameObject killerGo = m_linking.Find(ownerId);
+        NetPlayer killer = killerGo != null ? killerGo.GetComponent<NetPlayer>() : null;
+        if (killer != null) killer.kills++;
+
+        victim.Respawn(GetRespawnPosition(victim));
+
+        string killerName = killer != null ? killer.playerName : "Someone";
+        Log("[SERVER] " + killerName + " killed " + victim.playerName);
+        BroadcastMessage("SERVER", killerName + " killed " + victim.playerName);
+    }
+
+    Vector3 GetRespawnPosition(NetPlayer victim)
+    {
+        Vector3 best = GetSpawnPosition(0);
+        float bestDistance = -1f;
+        foreach (Vector3 spawn in m_spawnPositions)
+        {
+            float closest = float.MaxValue;
+            foreach (KeyValuePair<int, GameObject> kv in m_linking.Objects)
+            {
+                if (kv.Value == null || kv.Value == victim.gameObject) continue;
+                if (kv.Value.GetComponent<NetPlayer>() == null) continue;
+                closest = Mathf.Min(closest, (kv.Value.transform.position - spawn).sqrMagnitude);
+            }
+            if (closest > bestDistance) { bestDistance = closest; best = spawn; }
+        }
+        return best;
     }
 
     // Removes every client we have not heard from in m_clientTimeout seconds

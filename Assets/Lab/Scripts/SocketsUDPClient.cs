@@ -55,6 +55,9 @@ public class SocketsUDPClient : MonoBehaviour
     private float m_sendPlayerDataTimer;
     [SerializeField] private float m_secondsBetweenUpdate = 0.1f;
 
+    [SerializeField] KeyCode m_shootKey = KeyCode.F;
+    Vector3 m_lastMoveDirection = Vector3.forward;
+
     //Ping / timeout
     [SerializeField] float m_pingInterval = 1f;     // send PING: every second
     [SerializeField] float m_serverTimeout = 5f;    // nothing from the server in this time: it is gone
@@ -198,6 +201,11 @@ public class SocketsUDPClient : MonoBehaviour
                 }
             }
 
+            if (m_localPlayerCube != null)
+            {
+                UpdateShooting();
+            }
+
             if (m_sceneReady && m_PlayerNetId == 0)
             {
                 m_readyTimer += Time.deltaTime;
@@ -332,6 +340,7 @@ public class SocketsUDPClient : MonoBehaviour
 
                         foreach (KeyValuePair<int, GameObject> keyValuePair in m_linking.Objects)
                         {
+                            if (keyValuePair.Value == null) continue;
                             NetObject existing = keyValuePair.Value.GetComponent<NetObject>();
                             if (existing != null) 
                             {
@@ -393,6 +402,37 @@ public class SocketsUDPClient : MonoBehaviour
         }
 
     }
+    void UpdateShooting()
+    {
+        Vector3 move = new Vector3(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));
+        if (move.sqrMagnitude > 0.01f) m_lastMoveDirection = move.normalized;
+
+        bool clicked = Input.GetMouseButtonDown(0) && GUIUtility.hotControl == 0;
+        bool key = Input.GetKeyDown(m_shootKey) && GUIUtility.keyboardControl == 0;
+        if (!clicked && !key) return;
+
+        SendPacket(Serializer.SerializeShoot(GetAimDirection()));
+    }
+
+    Vector3 GetAimDirection()
+    {
+        Camera cam = Camera.main;
+        Vector3 origin = m_localPlayerCube.position;
+        if (cam != null)
+        {
+            Ray ray = cam.ScreenPointToRay(Input.mousePosition);
+            Plane plane = new Plane(Vector3.up, origin);
+            float enter;
+            if (plane.Raycast(ray, out enter))
+            {
+                Vector3 direction = ray.GetPoint(enter) - origin;
+                direction.y = 0f;
+                if (direction.sqrMagnitude > 0.01f) return direction.normalized;
+            }
+        }
+        return m_lastMoveDirection;
+    }
+
     void SendLocalPlayerState()
     {
         Vector3 position = m_localPlayerCube.position;

@@ -12,6 +12,8 @@ GameObject:
   - component: {fileID: 183772856896446831}
   - component: {fileID: 7267163066369458212}
   - component: {fileID: 2450103100685532799}
+  - component: {fileID: 5120983745612093411}
+  - component: {fileID: 6392018475523011872}
   m_Layer: 0
   m_Name: Bullet
   m_TagString: Untagged
@@ -106,9 +108,43 @@ SphereCollider:
     serializedVersion: 2
     m_Bits: 0
   m_LayerOverridePriority: 0
-  m_IsTrigger: 0
+  m_IsTrigger: 1
   m_ProvidesContacts: 0
   m_Enabled: 1
   serializedVersion: 3
   m_Radius: 0.5
   m_Center: {x: 0, y: 0, z: 0}
+--- !u!114 &5120983745612093411
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8305865744581439200}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8da92d2336374cd7a0a17219f37ffad8, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::NetBullet
+  id: 0
+  prefabType: 1
+  isMine: 0
+  speed: 15
+  direction: {x: 0, y: 0, z: 1}
+  ownerId: 0
+--- !u!114 &6392018475523011872
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8305865744581439200}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 51fa1847d21d442da41fdab433fbba68, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Bullet
+  damage: 25
+  lifetime: 3
+  hitRadius: 0.1
+  clientStateTimeout: 1
