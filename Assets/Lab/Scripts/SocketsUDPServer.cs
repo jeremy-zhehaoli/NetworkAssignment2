@@ -53,6 +53,13 @@ public class SocketsUDPServer : MonoBehaviour
     public Transform m_clientCube;
     private float m_sendPlayerDataTimer;
     [SerializeField] private float m_secondsBetweenUpdate = 0.1f;
+    // Player spawning
+    [SerializeField] private GameObject playerPrefab;
+
+    private readonly Dictionary<EndPoint, GameObject>
+        m_playerCubes = new Dictionary<EndPoint, GameObject>();
+
+    private int m_nextSpawnIndex = 0;
 
     //Timeout
     [SerializeField] private float m_clientTimeout = 5f;   // nothing from a client in this time: remove it
@@ -60,6 +67,47 @@ public class SocketsUDPServer : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
     public int ClientCount { get { lock (m_knownClients) return m_knownClients.Count; } }
+
+    // TCP chat integration
+    [SerializeField] private SocketsTCPServer tcpChatServer;
+    private readonly Dictionary<EndPoint, string>
+        m_chatSessions = new Dictionary<EndPoint, string>();
+
+    private void SendChatSession(EndPoint client)
+    {
+        if (!m_playerNames.ContainsKey(client))
+            return;
+
+        if (!m_chatSessions.TryGetValue(client, out string token))
+        {
+            token = Guid.NewGuid().ToString("N");
+
+            m_chatSessions[client] = token;
+        }
+
+        SendString("SESSION:" + token, client);
+    }
+
+    public bool TryResolveChatSession(string token, out EndPoint client)
+    {
+        client = null;
+
+        foreach (var entry in m_chatSessions)
+        {
+            if (entry.Value == token && m_knownClients.Contains(entry.Key))
+            {
+                client = entry.Key;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public bool TryGetChatPlayerName(EndPoint client, out string playerName)
+    {
+        return m_playerNames.TryGetValue(client, out playerName);
+    }
 
     void Start()
     {
@@ -71,14 +119,40 @@ public class SocketsUDPServer : MonoBehaviour
     public void StartNetwork()
     {
         if (m_running) return;
+
         m_running = true;
+
         StartThread(ServerThread);
+
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.StartChat(this);
+        }
     }
 
     public void Disconnect()
     {
         if (!m_running) return;
         m_running = false;
+
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.Disconnect();
+        }
+
+        m_chatSessions.Clear();
+
+        foreach (GameObject cube in m_playerCubes.Values)
+        {
+            if (cube != null)
+                Destroy(cube);
+        }
+
+        m_playerCubes.Clear();
+
+        m_nextSpawnIndex = 0;
+        gameStarted = false;
+        startRequested = false;
 
         // Closing the socket unblocks the thread waiting in ReceiveFrom() (slide 14).
         // No Shutdown() here: UDP has no connection to shut down.
@@ -192,6 +266,60 @@ public class SocketsUDPServer : MonoBehaviour
     Vector3 GetSpawnPosition(int index)
     {
         return m_spawnPositions[index % m_spawnPositions.Length];
+        if (!m_running || !gameStarted)
+            return;
+
+        foreach (EndPoint client in m_knownClients.ToArray())
+        {
+            SpawnPlayer(client);
+
+            SendGameStart(client);
+        }
+    }
+
+    private void SpawnPlayer(EndPoint client)
+    {
+        if (m_playerCubes.TryGetValue(client, out GameObject existing)
+            && existing != null)
+            return;
+
+        if (playerPrefab == null)
+        {
+            Debug.LogError("[SERVER] Player Prefab is missing!");
+            return;
+        }
+
+        Vector3 spawnPosition = new Vector3(m_nextSpawnIndex * 2f,0.5f,0f);
+
+        m_nextSpawnIndex++;
+
+        GameObject cube = Instantiate(playerPrefab,spawnPosition,Quaternion.identity);
+
+        cube.name = "Player_" + m_playerNames[client];
+
+        CubeRotate rotateScript = cube.GetComponent<CubeRotate>();
+
+        if (rotateScript != null)
+        {
+            rotateScript.enabled = false;
+        }
+
+        m_playerCubes[client] = cube;
+
+        Debug.Log("[SERVER] Spawned player: " + client);
+    }
+
+    private void SendGameStart(EndPoint client)
+    {
+        if (!m_playerCubes.TryGetValue(client, out GameObject cube)
+            || cube == null)
+            return;
+
+        Vector3 pos = cube.transform.position;
+
+        string message = FormattableString.Invariant($"START_THE_GAME:{pos.x},{pos.y},{pos.z}");
+
+        SendString(message, client);
     }
 
     public GameObject SpawnOnServer(byte type, Vector3 position)
@@ -246,8 +374,6 @@ public class SocketsUDPServer : MonoBehaviour
         {
             startRequested = false;
             gameStarted = true;
-
-            Broadcast("START_THE_GAME");
 
             Debug.Log("[SERVER] Starting GameScene");
 
@@ -386,6 +512,11 @@ public class SocketsUDPServer : MonoBehaviour
 
     void OnGUI()
     {
+        if (gameStarted && SceneManager.GetActiveScene().name == "GameScene")
+        {
+            return;
+        }
+
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
 
         GUILayout.Label("UDP SERVER   port " + port);
@@ -552,7 +683,6 @@ public class SocketsUDPServer : MonoBehaviour
     }
     void OnPacketReceived(byte[] data, EndPoint from)
     {
-        string text = Serializer.DeserializeText(data);
         MsgType type = Serializer.GetMessageType(data);
 
         // Any packet from a known client means it is still there
@@ -565,8 +695,19 @@ public class SocketsUDPServer : MonoBehaviour
         switch (type)
         {
             case MsgType.Text:
+                string text = Serializer.DeserializeText(data);
+
                 if (text.StartsWith("PING:"))
+                {
+                    if (m_knownClients.Contains(from))
+                    {
+                        SendString("PONG:", from);
+
+                        SendChatSession(from);
+                    }
+
                     return;
+                }
 
                 Log("[SERVER] Received: " + text + " from " + from);
                 if (text.StartsWith("READY:"))
@@ -638,49 +779,63 @@ public class SocketsUDPServer : MonoBehaviour
                     BroadcastMessage(playerName, message);
 
 
+                    SendChatSession(from);
                 }
                 break;
 
-                case MsgType.Player:
-                {
-      
-                    int netId;
-                    if (!m_clientNetId.TryGetValue(from, out netId)) 
+            case MsgType.Player:
+            {
+    
+                int netId;
+                if (!m_clientNetId.TryGetValue(from, out netId)) 
+                break;
+
+                GameObject player = m_linking.Find(netId);
+                if (player == null) break;
+
+                PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
+                Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
+
+                NetPlayer netPlayer = player.GetComponent<NetPlayer>();
+                if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
+
+                player.transform.SetPositionAndRotation
+                    (
+                    newPosition,
+                    Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
+                    );
+
+                break;
+            }
+
+            case MsgType.Shoot:
+            
+                HandleShoot(from, Serializer.DeserializeShoot(data));
+                break;
+            case MsgType.Player:
+            
+                if (!m_playerCubes.TryGetValue(from, out GameObject cube)
+                    || cube == null)
                     break;
 
-                    GameObject player = m_linking.Find(netId);
-                    if (player == null) break;
+                PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
 
-                    PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
-                    Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
+                cube.transform.position = new Vector3(dto.Posx,dto.Posy,dto.Posz);
+                cube.transform.rotation = Quaternion.Euler(dto.Rotx,dto.Roty,dto.Rotz);
 
-                    NetPlayer netPlayer = player.GetComponent<NetPlayer>();
-                    if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
-
-                    player.transform.SetPositionAndRotation
-                        (
-                        newPosition,
-                        Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
-                        );
-
-                    break;
-                }
-
-                case MsgType.Shoot:
-                {
-                    HandleShoot(from, Serializer.DeserializeShoot(data));
-                    break;
-                }
+                break;
+            
 
             default:
 
                 break;
         }
+        }
 
         
 
 
-    }
+
 
 
     void HandleShoot(EndPoint from, Vector3 direction)
@@ -799,10 +954,27 @@ public class SocketsUDPServer : MonoBehaviour
             DestroyOnServer(netId);
             m_clientNetId.Remove(client);
         }
+        if (tcpChatServer != null)
+        {
+            tcpChatServer.DisconnectPlayer(client);
+        }
+
+        m_chatSessions.Remove(client);
+
+        if (m_playerCubes.TryGetValue(client, out GameObject cube))
+        {
+            if (cube != null)
+            {
+                Destroy(cube);
+            }
+
+            m_playerCubes.Remove(client);
+        }
 
         Log("[SERVER] Player " + reason + ": " + playerName + " (" + client + ")");
 
         BroadcastPlayerList();
     }
+    
 
 }

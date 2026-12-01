@@ -9,6 +9,7 @@ using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using static UnityEngine.GraphicsBuffer;
+using System.Globalization;
 
 public class SocketsUDPClient : MonoBehaviour
 {
@@ -37,9 +38,8 @@ public class SocketsUDPClient : MonoBehaviour
     string m_roomInfo = "";
     string m_joinError = "";
 
-    //Chat
-    public string messageInput = "";
-    List<string> m_chat = new List<string>();
+    // TCP chat integration
+    [SerializeField] private SocketsTCPClient tcpChatClient;
 
 
     //World Replication
@@ -53,7 +53,9 @@ public class SocketsUDPClient : MonoBehaviour
     [SerializeField] Transform m_localPlayerCube;
     [SerializeField] Transform m_serverNpcCube;
     private float m_sendPlayerDataTimer;
-    [SerializeField] private float m_secondsBetweenUpdate = 0.1f;
+
+    [SerializeField]
+    private float m_secondsBetweenUpdate = 0.1f;
 
     [SerializeField] KeyCode m_shootKey = KeyCode.F;
     Vector3 m_lastMoveDirection = Vector3.forward;
@@ -92,6 +94,21 @@ public class SocketsUDPClient : MonoBehaviour
         if (!m_running) return;
         m_running = false;
         m_joinConfirmed = false;
+
+        if (tcpChatClient != null)
+        {
+            tcpChatClient.DisconnectChat();
+        }
+
+        if (m_localPlayerCube != null)
+        {
+            Destroy(m_localPlayerCube.gameObject);
+
+            m_localPlayerCube = null;
+        }
+
+        gameStarted = false;
+
         m_roomInfo = "";
         m_playerList = "";
 
@@ -168,6 +185,37 @@ public class SocketsUDPClient : MonoBehaviour
         //    m_serverNpcCube = null;
         //    Debug.LogError("[CLIENT] NetworkCube not found!");
         //}
+        if (!gameStarted || !m_joinConfirmed)
+            return;
+
+        SpawnLocalPlayer();
+    }
+
+    private void SpawnLocalPlayer()
+    {
+        if (m_localPlayerCube != null)
+            return;
+
+        if (playerPrefab == null)
+        {
+            Debug.LogError("[CLIENT] Player Prefab is missing");
+            return;
+        }
+
+        GameObject cube = Instantiate(playerPrefab,m_spawnPosition,Quaternion.identity);
+
+        cube.name = "LocalPlayer_" + userName;
+
+        m_localPlayerCube = cube.transform;
+
+        CubeRotate rotateScript = cube.GetComponent<CubeRotate>();
+
+        if (rotateScript != null)
+        {
+            rotateScript.enabled = true;
+        }
+
+        Debug.Log("[CLIENT] Local player spawned");
     }
     void ApplyOwnership(NetObject netObject)
     {
@@ -222,7 +270,14 @@ public class SocketsUDPClient : MonoBehaviour
             if (m_pingTimer >= m_pingInterval)
             {
                 m_pingTimer = 0f;
-                SendString("PING:");
+                if (!m_joinConfirmed)
+                {
+                    SendString("JOIN:" + userName);
+                }
+                else
+                {
+                    SendString("PING:");
+                }
             }
 
             // Same trick the other way: if the server stops sending, it is gone
@@ -266,11 +321,7 @@ public class SocketsUDPClient : MonoBehaviour
     {
         SendPacket(Serializer.SerializeText(text));
     }
-    public void SendChat()
-    {
-        SendString("CHAT:" + messageInput);
-        messageInput = "";
-    }
+    
     void ReceiveLoop()
     {
         byte[] buffer = new byte[MaxPacketSize];
@@ -299,6 +350,7 @@ public class SocketsUDPClient : MonoBehaviour
 
             if (received < 0) { WarnTodo(5, "ReceiveRaw() is not implemented yet"); return; }
             if (received == 0) continue;
+            if (!from.Equals(m_serverEndPoint)) continue;
 
             byte[] payload = new byte[received];
             Array.Copy(buffer, payload, received);
@@ -309,7 +361,6 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnPacketReceived(byte[] data)
     {
-
         m_lastHeardFromServer = Time.realtimeSinceStartup;
 
         MsgType type = Serializer.GetMessageType(data);
@@ -317,15 +368,19 @@ public class SocketsUDPClient : MonoBehaviour
         {
             case MsgType.Text:
                 string text = Serializer.DeserializeText(data);
-                if (text == "START_THE_GAME")
+
+                if (text.StartsWith("SESSION:"))
                 {
-                    if (!gameStarted)
+                    string token = text.Substring("SESSION:".Length);
+
+                    if (string.IsNullOrEmpty(token))
+                        return;
+
+                    m_joinConfirmed = true;
+
+                    if (tcpChatClient != null && !tcpChatClient.IsRunning)
                     {
-                        gameStarted = true;
-
-                        Debug.Log("[CLIENT] Starting GameScene");
-
-                        SceneManager.LoadScene("GameScene");
+                        tcpChatClient.ConnectChat(serverIp,userName,token);
                     }
 
                     return;
@@ -351,6 +406,43 @@ public class SocketsUDPClient : MonoBehaviour
                     }
                     return;
                 }
+
+                if (text.StartsWith("PONG:"))
+                {
+                    return;
+                }
+
+                if (text.StartsWith("START_THE_GAME:"))
+                {
+                    if (gameStarted)
+                        return;
+
+                    string[] values = text.Substring("START_THE_GAME:".Length).Split(',');
+
+                    if (values.Length != 3)
+                        return;
+
+                    if (!float.TryParse(values[0], NumberStyles.Float,CultureInfo.InvariantCulture, out float x))
+                        return;
+
+                    if (!float.TryParse(values[1], NumberStyles.Float,CultureInfo.InvariantCulture, out float y))
+                        return;
+
+                    if (!float.TryParse(values[2], NumberStyles.Float,CultureInfo.InvariantCulture, out float z))
+                        return;
+
+                    m_spawnPosition = new Vector3(x, y, z);
+
+                    m_joinConfirmed = true;
+                    gameStarted = true;
+
+                    Debug.Log("[CLIENT] Starting GameScene");
+
+                    SceneManager.LoadScene("GameScene");
+
+                    return;
+                }
+
                 if (text.StartsWith("ROOM:"))
                 {
                     m_roomInfo = text.Substring("ROOM:".Length);
@@ -375,15 +467,7 @@ public class SocketsUDPClient : MonoBehaviour
                     m_playerList = text.Substring("PLAYERS:".Length);
                     m_joinConfirmed = true;
                 }
-                if (text.StartsWith("CHAT:"))
-                {
-                    m_chat.Add(text.Substring("CHAT:".Length));
-                    if (m_chat.Count > 5)
-                    {
-                        m_chat.RemoveAt(0);
-                    }
-                    break;
-                }
+                
                 break;
             case MsgType.Player:
 
@@ -435,6 +519,11 @@ public class SocketsUDPClient : MonoBehaviour
 
     void SendLocalPlayerState()
     {
+        if (!m_joinConfirmed ||
+        !gameStarted ||
+        m_localPlayerCube == null)
+            return;
+
         Vector3 position = m_localPlayerCube.position;
         Vector3 rotation = m_localPlayerCube.eulerAngles;
 
@@ -488,6 +577,11 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnGUI()
     {
+        if (gameStarted && SceneManager.GetActiveScene().name == "GameScene")
+        {
+            return;
+        }
+
         GUILayout.BeginArea(new Rect(10, 10, Screen.width - 20, Screen.height - 20));
 
         GUILayout.Label("UDP CLIENT");
@@ -565,19 +659,6 @@ public class SocketsUDPClient : MonoBehaviour
                     }
                 }
                 GUILayout.Space(10);
-
-
-                GUILayout.Label("CHAT");
-                foreach (string message in m_chat)
-                {
-                    GUILayout.Label(message);
-                }
-                messageInput = GUILayout.TextField(messageInput);
-                if (GUILayout.Button("Send", GUILayout.Width(150)))
-                {
-                    SendChat();
-                }
-    
             }
             else
             {

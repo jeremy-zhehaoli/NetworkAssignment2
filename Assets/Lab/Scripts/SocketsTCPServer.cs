@@ -6,13 +6,14 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public class SocketsTCPServer : MonoBehaviour
 {
     public int port = 9050;
     public string serverName = "MyServer";
-    public bool autoStart = true;
-    public int maxPlayers = 3;
+
+    private SocketsUDPServer m_udpServer;
 
     const int MaxPacketSize = 64 * 1024;
 
@@ -21,7 +22,7 @@ public class SocketsTCPServer : MonoBehaviour
     Socket m_listener;                                        // only accepts connections
     readonly List<Socket> m_clients = new List<Socket>();     // one socket per connected client
 
-    readonly Dictionary<Socket, string> m_playerNames = new Dictionary<Socket, string>();
+    readonly Dictionary<Socket, EndPoint> m_chatClients = new Dictionary<Socket, EndPoint>();
 
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<Packet> m_inbox = new ConcurrentQueue<Packet>();
@@ -29,27 +30,28 @@ public class SocketsTCPServer : MonoBehaviour
     string messageInput = "";
     readonly List<string> m_chatHistory = new List<string>();
     Vector2 m_chatScroll;
+    private bool m_chatOpen = false;
+    private bool m_focusChatInput = false;
     readonly HashSet<int> m_warned = new HashSet<int>();
     volatile bool m_running;
-
-    //Cube
-    public Transform m_cube;
-    private float m_rotationTimer;
-    [SerializeField]private float m_secondsBetweenUpdate = 0.1f;
     public bool IsRunning { get { return m_running; } }
-
-    void Start()
-    {
-        Application.runInBackground = true;   // or the window without focus is paused
-        ParseCommandLine();
-        if (autoStart) StartNetwork();
-    }
-
+        
     public void StartNetwork()
     {
         if (m_running) return;
         m_running = true;
         StartThread(ServerThread);
+    }
+
+    public void StartChat(SocketsUDPServer udpServer)
+    {
+        if (m_running)
+            return;
+
+        m_udpServer = udpServer;
+        serverName = udpServer.serverName;
+
+        StartNetwork();
     }
 
     // Closing the sockets is what unblocks the threads waiting in Accept() or Receive() 
@@ -68,6 +70,15 @@ public class SocketsTCPServer : MonoBehaviour
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
+        m_chatClients.Clear();
+
+        while (m_inbox.TryDequeue(out _))
+        {
+        }
+
+        m_chatHistory.Clear();
+        messageInput = "";
+
         Log("[SERVER] Stopped");
     }
 
@@ -77,32 +88,17 @@ public class SocketsTCPServer : MonoBehaviour
     void Update()
     {
         Packet packet;
+
         while (m_inbox.TryDequeue(out packet))
         {
             if (packet.data == null)
             {
-                bool removed;
-                lock (m_playerNames)
-                {
-                    removed = m_playerNames.Remove(packet.from);
-                }
-
-                if (removed)
-                {
-                    BroadcastPlayerList();
-                }
+                m_chatClients.Remove(packet.from);
             }
             else
             {
                 OnPacketReceived(packet.data, packet.from);
             }
-        }
-        m_rotationTimer += Time.deltaTime;
-
-        if (m_rotationTimer >= m_secondsBetweenUpdate) 
-        {
-            m_rotationTimer = 0f;
-            BroadcastRotation();
         }
     }
 
@@ -240,59 +236,70 @@ public class SocketsTCPServer : MonoBehaviour
         Log("[TODO " + number + "] not done yet: " + detail);
     }
 
-    void ParseCommandLine()
-    {
-        string[] args = Environment.GetCommandLineArgs();
-        for (int i = 0; i < args.Length; i++)
-        {
-            if (args[i] == "-port" && i + 1 < args.Length) int.TryParse(args[++i], out port);
-            else if (args[i] == "-name" && i + 1 < args.Length) serverName = args[++i];
-            else if (args[i] == "-autostart") autoStart = true;
-            else if (args[i] == "-noautostart") autoStart = false;
-        }
-    }
-
     // Temporary debug view, so you can also see what happens in a build.
     // In the deliverable you replace it with your own scenes and UI.
     void OnGUI()
     {
-        GUILayout.BeginArea(new Rect(10, 10, 450, 400));
-
-        GUILayout.Label("TCP SERVER   port " + port);
-
         if (!m_running)
+            return;
+
+        bool inGame = SceneManager.GetActiveScene().name == "GameScene";
+
+        if (!inGame)
         {
-            if (GUILayout.Button("Create Game", GUILayout.Width(150)))
+            DrawChatPanel();
+            return;
+        }
+
+        Event e = Event.current;
+
+        if (e.type == EventType.KeyDown)
+        {
+            if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
             {
-                StartNetwork();
+                if (!m_chatOpen)
+                {
+                    m_chatOpen = true;
+                    m_focusChatInput = true;
+                }
+                else
+                {
+                    SendChat();
+
+                    m_chatOpen = false;
+
+                    GUI.FocusControl(null);
+                    GUIUtility.keyboardControl = 0;
+                }
+
+                e.Use();
+                return;
             }
+
+            if (e.keyCode == KeyCode.Escape && m_chatOpen)
+            {
+                m_chatOpen = false;
+
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+
+                e.Use();
+                return;
+            }
+        }
+
+        if (m_chatOpen)
+        {
+            DrawChatPanel();
         }
         else
         {
-            GUILayout.Label("WAITING ROOM");
-            GUILayout.Label("Waiting for players...");
-
-            if (GUILayout.Button("Stop Server", GUILayout.Width(150)))
-            {
-                Disconnect();
-            }
+            GUI.Label(
+                new Rect(Screen.width - 210, 10, 200, 30),
+                "Press Enter to chat"
+            );
         }
-
-        GUILayout.Space(10);
-
-        lock (m_log)
-        {
-            for (int i = Mathf.Max(0, m_log.Count - 10);
-                 i < m_log.Count; i++)
-            {
-                GUILayout.Label(m_log[i]);
-            }
-        }
-
-        GUILayout.EndArea();
-        DrawChatPanel();
     }
-
 
     void DrawChatPanel()
     {
@@ -328,11 +335,20 @@ public class SocketsTCPServer : MonoBehaviour
 
         GUILayout.BeginHorizontal();
 
+        GUI.SetNextControlName("ChatInput");
+
         messageInput = GUILayout.TextField(
             messageInput,
             160,
             GUILayout.ExpandWidth(true)
         );
+
+        if (m_focusChatInput && Event.current.type == EventType.Repaint)
+        {
+            GUI.FocusControl("ChatInput");
+
+            m_focusChatInput = false;
+        }
 
         if (GUILayout.Button("Send", GUILayout.Width(60)))
         {
@@ -371,59 +387,13 @@ public class SocketsTCPServer : MonoBehaviour
     int ReceiveRaw(Socket socket, byte[] buffer, int offset, int count)
     {
         return socket.Receive(buffer, offset, count, SocketFlags.None);   
-    }
-
-
-    void BroadcastPlayerList()
-    {
-        Socket[] targets;
-        string[] names;
-
-        lock (m_playerNames)
-        {
-            targets = new List<Socket>(m_playerNames.Keys).ToArray();
-
-            names = new List<string>(m_playerNames.Values).ToArray();
-        }
-
-        string message =
-            "PLAYERS:" + string.Join(",", names);
-
-        foreach (Socket target in targets)
-        {
-            SendString(message, target);
-        }
-
-        BroadcastRoomInfo();
-    }
-
-    void BroadcastRoomInfo()
-    {
-        Socket[] targets;
-        int currentPlayers;
-
-        lock (m_playerNames)
-        {
-            currentPlayers = m_playerNames.Count;
-            targets = new List<Socket>(m_playerNames.Keys).ToArray();
-        }
-
-        string message = "ROOM:" + currentPlayers + "/" + Mathf.Max(1, maxPlayers);
-
-        foreach (Socket target in targets)
-        {
-            SendString(message, target);
-        }
-    }
-
+    }   
+    
     void BroadcastMessage(string player, string message)
     {
         string text = "CHAT:" + player + ": " + message;
-        Socket[] targets;
-        lock (m_clients)
-        {
-            targets = m_clients.ToArray();
-        }
+
+        Socket[] targets = new List<Socket>(m_chatClients.Keys).ToArray();
 
         foreach (Socket c in targets)
         {
@@ -460,83 +430,70 @@ public class SocketsTCPServer : MonoBehaviour
         messageInput = "";
     }
 
-    void BroadcastRotation() 
+    void HandleChatJoin(Socket socket, string token)
     {
-        Vector3 rotation = m_cube.transform.rotation.eulerAngles;
-        string text = "ROT:" + rotation.x + "," + rotation.y + "," + rotation.z; ;
-        Socket[] targets;
-        lock (m_clients)
+        if (m_udpServer == null || !m_udpServer.TryResolveChatSession(token, out EndPoint udpClient))
         {
-            targets = m_clients.ToArray();
-        }
-
-        foreach (Socket c in targets)
-        {
-            SendString(text, c);
-        }
-    }
-
-    void HandleJoin(Socket socket, string playerName)
-    {
-        if (string.IsNullOrWhiteSpace(playerName))
-            return;
-
-        bool roomFull = false;
-
-        lock (m_playerNames)
-        {
-            bool alreadyJoined = m_playerNames.ContainsKey(socket);
-
-            if (!alreadyJoined && m_playerNames.Count >= Mathf.Max(1, maxPlayers))
-            {
-                roomFull = true;
-            }
-            else
-            {
-                m_playerNames[socket] = playerName;
-            }
-        }
-
-        if (roomFull)
-        {
-            Log("[SERVER] Room is full. Rejected: " + playerName);
-
-            SendString("FULL:Room is full", socket);
-
             CloseSocket(socket);
             return;
         }
 
-        Log("[SERVER] Player joined: " + playerName);
+        if (m_chatClients.TryGetValue(socket, out EndPoint existing) && existing.Equals(udpClient))
+        {
+            SendString("CHAT_READY:", socket);
+            return;
+        }
 
-        BroadcastPlayerList();
+        DisconnectPlayer(udpClient);
+
+        m_chatClients[socket] = udpClient;
+
+        SendString("CHAT_READY:", socket);
+
+        Log("[TCP SERVER] Chat client registered");
     }
-     
+
+    public void DisconnectPlayer(EndPoint udpClient)
+    {
+        Socket[] sockets = new List<Socket>(m_chatClients.Keys).ToArray();
+
+        foreach (Socket socket in sockets)
+        {
+            if (m_chatClients[socket].Equals(udpClient))
+            {
+                m_chatClients.Remove(socket);
+
+                CloseSocket(socket);
+            }
+        }
+    }
+
     void OnPacketReceived(byte[] data, Socket from)
     {
         string text = Encoding.UTF8.GetString(data);
-        Log("[SERVER] Received: " + text);
 
-        if (text.StartsWith("JOIN:"))
+        if (text.StartsWith("CHAT_JOIN:"))
         {
-            string playerName = text.Substring("JOIN:".Length).Trim();
+            string token = text.Substring(
+                "CHAT_JOIN:".Length
+            ).Trim();
 
-            HandleJoin(from, playerName);
+            HandleChatJoin(from, token);
         }
-        else if (text.StartsWith("CHAT:")) 
+        else if (text.StartsWith("CHAT:"))
         {
-            string message = text.Substring(5).Trim();
+            string message = text.Substring(
+                "CHAT:".Length
+            ).Trim();
 
             if (string.IsNullOrEmpty(message))
                 return;
 
-            string playerName;
+            if (!m_chatClients.TryGetValue(from, out EndPoint udpClient))
+                return;
 
-            lock (m_playerNames)
-            {
-                if (!m_playerNames.TryGetValue(from, out playerName))
-                    return;
-            }
+            if (m_udpServer == null || !m_udpServer.TryGetChatPlayerName(udpClient, out string playerName))
+                return;
 
             BroadcastMessage(playerName, message);
         }
