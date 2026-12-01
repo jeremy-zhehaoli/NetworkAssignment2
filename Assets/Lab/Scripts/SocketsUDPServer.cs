@@ -193,6 +193,9 @@ public class SocketsUDPServer : MonoBehaviour
     }
     private void Reset_()
     {
+        foreach (KeyValuePair<int, GameObject> kv in m_linking.Objects)
+            if (kv.Value != null) Destroy(kv.Value);
+
         m_linking = new LinkingContext();
         m_replication = new ReplicationManagerServer(m_linking);
 
@@ -215,16 +218,6 @@ public class SocketsUDPServer : MonoBehaviour
             GameObject player = SpawnPlayer(GetSpawnPosition(i));
             if (player == null) continue;
 
-            NetPlayer netPlayer = player.GetComponent<NetPlayer>();
-            if (netPlayer != null)
-            {
-                string playerName;
-                lock (m_knownClients) { m_playerNames.TryGetValue(clients[i], out playerName); }
-                netPlayer.playerName = playerName;
-                netPlayer.slot = (byte)Mathf.Min(i, ScoreboardUI.MaxSlots - 1);
-                netPlayer.respawnPosition = player.transform.position;
-            }
-
             int netId = player.GetComponent<NetObject>().id;
             m_clientNetId[clients[i]] = netId;
 
@@ -233,93 +226,10 @@ public class SocketsUDPServer : MonoBehaviour
 
         m_worldReady = true;
         Debug.Log("[SERVER] GameScene ready, " + m_linking.Count + " network objects");
-        //GameObject cubeObject = GameObject.Find("NetworkCube");
-        //GameObject externalCubeObject = GameObject.Find("NetworkCube1");
-
-        //if (cubeObject != null)
-        //{
-        //    m_cube = cubeObject.transform;
-        //    m_clientCube = externalCubeObject.transform;
-
-        //    CubeRotate localRotateScript = m_cube.GetComponent<CubeRotate>();
-        //    CubeRotate externalRotateScript = m_clientCube.GetComponent<CubeRotate>();
-
-        //    if (localRotateScript != null)
-        //    {
-        //        localRotateScript.enabled = true;
-        //    }
-        //    if (externalRotateScript != null)
-        //    {
-        //        externalRotateScript.enabled = false;
-        //    }
-
-
-        //    Debug.Log("[SERVER] GameScene Cube found!");
-        //}
-        //else
-        //{
-        //    m_cube = null;
-        //    m_clientCube = null;
-        //    Debug.LogError("[SERVER] NetworkCube not found!");
-        //}
     }
     Vector3 GetSpawnPosition(int index)
     {
         return m_spawnPositions[index % m_spawnPositions.Length];
-        if (!m_running || !gameStarted)
-            return;
-
-        foreach (EndPoint client in m_knownClients.ToArray())
-        {
-            SpawnPlayer(client);
-
-            SendGameStart(client);
-        }
-    }
-
-    private void SpawnPlayer(EndPoint client)
-    {
-        if (m_playerCubes.TryGetValue(client, out GameObject existing)
-            && existing != null)
-            return;
-
-        if (playerPrefab == null)
-        {
-            Debug.LogError("[SERVER] Player Prefab is missing!");
-            return;
-        }
-
-        Vector3 spawnPosition = new Vector3(m_nextSpawnIndex * 2f,0.5f,0f);
-
-        m_nextSpawnIndex++;
-
-        GameObject cube = Instantiate(playerPrefab,spawnPosition,Quaternion.identity);
-
-        cube.name = "Player_" + m_playerNames[client];
-
-        CubeRotate rotateScript = cube.GetComponent<CubeRotate>();
-
-        if (rotateScript != null)
-        {
-            rotateScript.enabled = false;
-        }
-
-        m_playerCubes[client] = cube;
-
-        Debug.Log("[SERVER] Spawned player: " + client);
-    }
-
-    private void SendGameStart(EndPoint client)
-    {
-        if (!m_playerCubes.TryGetValue(client, out GameObject cube)
-            || cube == null)
-            return;
-
-        Vector3 pos = cube.transform.position;
-
-        string message = FormattableString.Invariant($"START_THE_GAME:{pos.x},{pos.y},{pos.z}");
-
-        SendString(message, client);
     }
 
     public GameObject SpawnOnServer(byte type, Vector3 position)
@@ -374,6 +284,8 @@ public class SocketsUDPServer : MonoBehaviour
         {
             startRequested = false;
             gameStarted = true;
+
+            Broadcast("START_THE_GAME");
 
             Debug.Log("[SERVER] Starting GameScene");
 
@@ -661,26 +573,6 @@ public class SocketsUDPServer : MonoBehaviour
         }
 
     }
-    void BroadcastPlayerVars(int id_)
-    {
-        Vector3 rotation = m_cube.transform.rotation.eulerAngles;
-        Vector3 position = m_cube.transform.position;
-
-        PlayerVarsDTO dto = new PlayerVarsDTO
-        {
-
-            Posx = position.x,
-            Posy = position.y,
-            Posz = position.z,
-
-            Rotx = rotation.x,
-            Roty = rotation.y,
-            Rotz = rotation.z
-        };
-
-        byte[] packet = Serializer.Serialize(dto);
-        BroadcastPacket(packet);
-    }
     void OnPacketReceived(byte[] data, EndPoint from)
     {
         MsgType type = Serializer.GetMessageType(data);
@@ -704,6 +596,11 @@ public class SocketsUDPServer : MonoBehaviour
                         SendString("PONG:", from);
 
                         SendChatSession(from);
+
+                        if (gameStarted)
+                        {
+                            SendString("START_THE_GANE", from); //send multiple times in case its lost by udp (maybe not the optimal way to do so but for now)
+                        }
                     }
 
                     return;
@@ -812,18 +709,7 @@ public class SocketsUDPServer : MonoBehaviour
             
                 HandleShoot(from, Serializer.DeserializeShoot(data));
                 break;
-            case MsgType.Player:
-            
-                if (!m_playerCubes.TryGetValue(from, out GameObject cube)
-                    || cube == null)
-                    break;
 
-                PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
-
-                cube.transform.position = new Vector3(dto.Posx,dto.Posy,dto.Posz);
-                cube.transform.rotation = Quaternion.Euler(dto.Rotx,dto.Roty,dto.Rotz);
-
-                break;
             
 
             default:

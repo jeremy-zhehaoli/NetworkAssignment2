@@ -156,67 +156,9 @@ public class SocketsUDPClient : MonoBehaviour
         m_sceneReady = true;
         m_readyTimer = 0.5f;
 
-        //GameObject localCubeObj = GameObject.Find("NetworkCube1");
-        //GameObject externalCubeObj = GameObject.Find("NetworkCube");
-
-        //if (localCubeObj != null && externalCubeObj != null)
-        //{
-        //    m_localPlayerCube = localCubeObj.transform;
-        //    m_serverNpcCube = externalCubeObj.transform;
-
-        //    CubeRotate localRotateScript = localCubeObj.GetComponent<CubeRotate>();
-        //    CubeRotate externalRotateScript = externalCubeObj.GetComponent<CubeRotate>();
-
-
-        //    if (localRotateScript != null)
-        //    {
-        //        localRotateScript.enabled = true;
-        //    }
-        //    if (externalRotateScript!=null)
-        //    {
-        //        externalRotateScript.enabled = false;
-        //    }
-
-        //    Debug.Log("[CLIENT] GameScene Cube found!");
-        //}
-        //else
-        //{
-        //    m_localPlayerCube = null;
-        //    m_serverNpcCube = null;
-        //    Debug.LogError("[CLIENT] NetworkCube not found!");
-        //}
-        if (!gameStarted || !m_joinConfirmed)
-            return;
-
-        SpawnLocalPlayer();
     }
 
-    private void SpawnLocalPlayer()
-    {
-        if (m_localPlayerCube != null)
-            return;
 
-        if (playerPrefab == null)
-        {
-            Debug.LogError("[CLIENT] Player Prefab is missing");
-            return;
-        }
-
-        GameObject cube = Instantiate(playerPrefab,m_spawnPosition,Quaternion.identity);
-
-        cube.name = "LocalPlayer_" + userName;
-
-        m_localPlayerCube = cube.transform;
-
-        CubeRotate rotateScript = cube.GetComponent<CubeRotate>();
-
-        if (rotateScript != null)
-        {
-            rotateScript.enabled = true;
-        }
-
-        Debug.Log("[CLIENT] Local player spawned");
-    }
     void ApplyOwnership(NetObject netObject)
     {
         
@@ -412,36 +354,17 @@ public class SocketsUDPClient : MonoBehaviour
                     return;
                 }
 
-                if (text.StartsWith("START_THE_GAME:"))
+                if (text == "START_THE_GAME")
                 {
-                    if (gameStarted)
-                        return;
-
-                    string[] values = text.Substring("START_THE_GAME:".Length).Split(',');
-
-                    if (values.Length != 3)
-                        return;
-
-                    if (!float.TryParse(values[0], NumberStyles.Float,CultureInfo.InvariantCulture, out float x))
-                        return;
-
-                    if (!float.TryParse(values[1], NumberStyles.Float,CultureInfo.InvariantCulture, out float y))
-                        return;
-
-                    if (!float.TryParse(values[2], NumberStyles.Float,CultureInfo.InvariantCulture, out float z))
-                        return;
-
-                    m_spawnPosition = new Vector3(x, y, z);
-
-                    m_joinConfirmed = true;
-                    gameStarted = true;
-
-                    Debug.Log("[CLIENT] Starting GameScene");
-
-                    SceneManager.LoadScene("GameScene");
-
+                    if (!gameStarted)
+                    {
+                        gameStarted = true;
+                        Debug.Log("[CLIENT] Starting GameScene");
+                        SceneManager.LoadScene("GameScene");
+                    }
                     return;
                 }
+
 
                 if (text.StartsWith("ROOM:"))
                 {
