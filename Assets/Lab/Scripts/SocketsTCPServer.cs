@@ -295,7 +295,7 @@ public class SocketsTCPServer : MonoBehaviour
         else
         {
             GUI.Label(
-                new Rect(Screen.width - 210, 10, 200, 30),
+                new Rect(10, 10, 200, 30),
                 "Press Enter to chat"
             );
         }

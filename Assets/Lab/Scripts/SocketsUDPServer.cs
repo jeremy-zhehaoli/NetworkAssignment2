@@ -218,6 +218,16 @@ public class SocketsUDPServer : MonoBehaviour
             GameObject player = SpawnPlayer(GetSpawnPosition(i));
             if (player == null) continue;
 
+            NetPlayer netPlayer = player.GetComponent<NetPlayer>();
+            if (netPlayer != null)
+            {
+                string playerName;
+                lock (m_knownClients) { m_playerNames.TryGetValue(clients[i], out playerName); }
+                netPlayer.playerName = playerName;
+                netPlayer.slot = (byte)Mathf.Min(i, ScoreboardUI.MaxSlots - 1);
+                netPlayer.respawnPosition = player.transform.position;
+            }
+
             int netId = player.GetComponent<NetObject>().id;
             m_clientNetId[clients[i]] = netId;
 
