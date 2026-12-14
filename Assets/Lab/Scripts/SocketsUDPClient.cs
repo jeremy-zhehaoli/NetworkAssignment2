@@ -81,6 +81,41 @@ public class SocketsUDPClient : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
 
+    void RegisterNetworkOverlay()
+    {
+        NetDebugOverlay.AddSlider("Client Latency (s)",() => simLatency,v => simLatency = v,0f, 0.5f);
+
+        NetDebugOverlay.AddSlider("Client Jitter (s)",() => simJitter,v => simJitter = v,0f, 0.1f);
+
+        NetDebugOverlay.AddSlider("Client Packet Loss",() => simDropChance,v => simDropChance = v,0f, 0.5f);
+    }
+
+    void UpdateNetworkOverlay()
+    {
+        if (!m_running || m_delivery == null)
+            return;
+
+        int unacked = 0;
+
+        if (m_eventsChannel != null)
+            unacked += m_eventsChannel.Unacked;
+
+        if (m_inputChannel != null)
+            unacked += m_inputChannel.Unacked;
+
+        NetDebugOverlay.SetLine("Client RTT",(m_delivery.rtt * 1000f).ToString("F1") + " ms");
+
+        NetDebugOverlay.SetLine("Client Observed Loss",(m_delivery.Loss * 100f).ToString("F1") + "%");
+
+        NetDebugOverlay.SetLine("Client In Flight",m_delivery.InFlight.ToString());
+
+        NetDebugOverlay.SetLine("Client Unacked",unacked.ToString());
+
+        NetDebugOverlay.SetLine("Client Pending ACKs",m_delivery.PendingAcks.ToString());
+
+        NetDebugOverlay.SetLine("Client Sim Queue",m_sim != null ? m_sim.Pending.ToString() : "0");
+    }
+
     void InitializeSimulator()
     {
         if (m_sim != null || m_socket == null)
@@ -91,6 +126,8 @@ public class SocketsUDPClient : MonoBehaviour
         m_sim.latency = simLatency;
         m_sim.jitter = simJitter;
         m_sim.dropChance = simDropChance;
+
+        RegisterNetworkOverlay();
     }
 
     void InitializeReliability()
@@ -173,6 +210,22 @@ public class SocketsUDPClient : MonoBehaviour
         m_replicationChannel = null;
         m_sim = null;
         m_joinRequested = false;
+        m_reliableTimer = 0f;
+
+        while (m_inbox.TryDequeue(out _))
+        {
+        }
+
+        NetDebugOverlay.RemoveSlider("Client Latency (s)");
+        NetDebugOverlay.RemoveSlider("Client Jitter (s)");
+        NetDebugOverlay.RemoveSlider("Client Packet Loss");
+
+        NetDebugOverlay.SetLine("Client RTT", null);
+        NetDebugOverlay.SetLine("Client Observed Loss", null);
+        NetDebugOverlay.SetLine("Client In Flight", null);
+        NetDebugOverlay.SetLine("Client Unacked", null);
+        NetDebugOverlay.SetLine("Client Pending ACKs", null);
+        NetDebugOverlay.SetLine("Client Sim Queue", null);
 
         Log("[CLIENT] Stopped");
     }
@@ -289,18 +342,24 @@ public class SocketsUDPClient : MonoBehaviour
                 UpdateShooting();
             }
 
-            if (m_sceneReady && m_PlayerNetId == 0)
+            if (m_joinConfirmed && gameStarted && m_sceneReady && m_PlayerNetId == 0)
             {
-                m_readyTimer += Time.deltaTime;
+                m_readyTimer += Time.unscaledDeltaTime;
+
                 if (m_readyTimer >= 0.5f)
                 {
                     m_readyTimer = 0f;
+
                     SendString("READY:");
                 }
             }
+            else
+            {
+                m_readyTimer = 0f;
+            }
 
             // Keep telling the server we are still here
-            m_pingTimer += Time.deltaTime;
+            m_pingTimer += Time.unscaledDeltaTime;
 
             if (m_pingTimer >= m_pingInterval)
             {
@@ -323,6 +382,7 @@ public class SocketsUDPClient : MonoBehaviour
                 m_joinConfirmed = false;
             }
         }
+        UpdateNetworkOverlay();
     }
 
     void ClientThread()
@@ -386,6 +446,8 @@ public class SocketsUDPClient : MonoBehaviour
 
         byte[] packet = ReliablePacket.Wrap(payload,m_delivery,out int sequence);
 
+        NetDebugOverlay.CountSent(packet.Length);
+
         m_sim.Send(packet, m_serverEndPoint);
 
         return sequence;
@@ -435,8 +497,10 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnPacketReceived(byte[] data)
     {
-        if (m_delivery == null)
+        if (m_delivery == null || data == null)
             return;
+
+        NetDebugOverlay.CountReceived(data.Length);
 
         if (!ReliablePacket.TryUnwrap(data,m_delivery,out byte[] payload))
         {
@@ -454,90 +518,39 @@ public class SocketsUDPClient : MonoBehaviour
 
         switch (type) 
         {
-            case MsgType.Text:
-                string text = Serializer.DeserializeText(data);
-
-                if (text.StartsWith("SESSION:"))
+            case MsgType.Events:
                 {
-                    string token = text.Substring("SESSION:".Length);
+                    if (m_eventsChannel == null)
+                        break;
 
-                    if (string.IsNullOrEmpty(token))
-                        return;
-
-                    m_joinConfirmed = true;
-
-                    if (tcpChatClient != null && !tcpChatClient.IsRunning)
+                    using (MemoryStream stream = new MemoryStream(data))
+                    using (BinaryReader eventsReader = new BinaryReader(stream))
                     {
-                        tcpChatClient.ConnectChat(serverIp,userName,token);
-                    }
+                        eventsReader.ReadByte();
 
-                    return;
-                }
-                if (text.StartsWith("YOUR_ID:"))
-                {
-                    int myId;
-                    if (int.TryParse(text.Substring("YOUR_ID:".Length), out myId))
-                    {
-                        m_PlayerNetId = myId;
-                        Log("[CLIENT] My player is network object " + m_PlayerNetId);
-
-                        foreach (KeyValuePair<int, GameObject> keyValuePair in m_linking.Objects)
+                        m_eventsChannel.ReadPacket(eventsReader, message =>
                         {
-                            if (keyValuePair.Value == null) continue;
-                            NetObject existing = keyValuePair.Value.GetComponent<NetObject>();
-                            if (existing != null) 
+                            if (message == null || message.Length == 0)
                             {
-                                ApplyOwnership(existing);
+                                return;
                             }
 
-                        }
+                            if (Serializer.GetMessageType(message) == MsgType.Text)
+                            {
+                                HandleTextMessage(message);
+                            }
+                        });
                     }
-                    return;
+
+                    break;
                 }
 
-                if (text.StartsWith("PONG:"))
+            case MsgType.Text:
                 {
-                    return;
+                    HandleTextMessage(data);
+                    break;
                 }
 
-                if (text == "START_THE_GAME")
-                {
-                    if (!gameStarted)
-                    {
-                        gameStarted = true;
-                        Debug.Log("[CLIENT] Starting GameScene");
-                        SceneManager.LoadScene("GameScene");
-                    }
-                    return;
-                }
-
-
-                if (text.StartsWith("ROOM:"))
-                {
-                    m_roomInfo = text.Substring("ROOM:".Length);
-                }
-
-
-                if (text.StartsWith("FULL:"))
-                {
-                    m_joinError = text.Substring("FULL:".Length).Trim();
-
-                    Log("[CLIENT] Join rejected: " + m_joinError);
-
-                    m_joinConfirmed = false;
-
-                    Disconnect();
-
-                    return;
-                }
-
-                if (text.StartsWith("PLAYERS:"))
-                {
-                    m_playerList = text.Substring("PLAYERS:".Length);
-                    m_joinConfirmed = true;
-                }
-                
-                break;
             case MsgType.Player:
 
                 PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
@@ -574,6 +587,100 @@ public class SocketsUDPClient : MonoBehaviour
         }
 
     }
+
+    void HandleTextMessage(byte[] data)
+    {
+        string text = Serializer.DeserializeText(data);
+
+        if (text.StartsWith("SESSION:"))
+        {
+            string token = text.Substring("SESSION:".Length);
+
+            if (string.IsNullOrEmpty(token))
+                return;
+
+            m_joinConfirmed = true;
+
+            if (tcpChatClient != null && !tcpChatClient.IsRunning)
+            {
+                tcpChatClient.ConnectChat(serverIp, userName, token);
+            }
+
+            return;
+        }
+
+        if (text.StartsWith("YOUR_ID:"))
+        {
+            int myId;
+
+            if (int.TryParse(text.Substring("YOUR_ID:".Length),out myId))
+            {
+                m_PlayerNetId = myId;
+
+                Log("[CLIENT] My player is network object " + m_PlayerNetId);
+
+                foreach (KeyValuePair<int, GameObject>keyValuePair in m_linking.Objects)
+                {
+                    if (keyValuePair.Value == null)
+                        continue;
+
+                    NetObject existing = keyValuePair.Value.GetComponent<NetObject>();
+
+                    if (existing != null)
+                    {
+                        ApplyOwnership(existing);
+                    }
+                }
+            }
+
+            return;
+        }
+
+        if (text.StartsWith("PONG:"))
+        {
+            return;
+        }
+
+        if (text == "START_THE_GAME")
+        {
+            if (!gameStarted)
+            {
+                gameStarted = true;
+
+                Debug.Log("[CLIENT] Starting GameScene");
+
+                SceneManager.LoadScene("GameScene");
+            }
+
+            return;
+        }
+
+        if (text.StartsWith("ROOM:"))
+        {
+            m_roomInfo = text.Substring("ROOM:".Length);
+        }
+
+        if (text.StartsWith("FULL:"))
+        {
+            m_joinError = text.Substring("FULL:".Length).Trim();
+
+            Log("[CLIENT] Join rejected: " + m_joinError);
+
+            m_joinConfirmed = false;
+
+            Disconnect();
+
+            return;
+        }
+
+        if (text.StartsWith("PLAYERS:"))
+        {
+            m_playerList = text.Substring("PLAYERS:".Length);
+
+            return;
+        }
+    }
+
     void UpdateShooting()
     {
         Vector3 move = new Vector3(Input.GetAxisRaw("Horizontal"), 0f, Input.GetAxisRaw("Vertical"));

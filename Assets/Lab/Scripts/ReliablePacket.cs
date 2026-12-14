@@ -4,6 +4,16 @@ public static class ReliablePacket
 {
     public static byte[] Wrap(byte[] payload,DeliveryNotificationManager delivery,out int sequence)
     {
+        if (payload == null || payload.Length == 0)
+        {
+            throw new System.ArgumentException("UDP payload cannot be empty.");
+        }
+
+        if (delivery == null)
+        {
+            throw new System.ArgumentNullException(nameof(delivery));
+        }
+
         using (MemoryStream stream = new MemoryStream())
         using (BinaryWriter writer = new BinaryWriter(stream))
         {
@@ -23,17 +33,50 @@ public static class ReliablePacket
     {
         payload = null;
 
-        if (packet == null || packet.Length < 6)
+        if (delivery == null || packet == null || packet.Length < 6)
             return false;
 
-        int headerSize = packet[4] != 0 ? 10 : 5;
+        if (packet[4] != 0 && packet[4] != 1)
+            return false;
+
+        int headerSize = packet[4] == 1 ? 10 : 5;
 
         if (packet.Length <= headerSize)
             return false;
 
-        bool needsAck = packet[headerSize] != (byte)MsgType.AckOnly;
+        int sequence = System.BitConverter.ToInt32(packet, 0);
+
+        if (sequence < 0 || sequence == int.MaxValue)
+            return false;
+
+        if (packet[4] == 1)
+        {
+            int ackStart = System.BitConverter.ToInt32(packet, 5);
+
+            int ackCount = packet[9];
+
+            if (ackStart < 0 || ackCount == 0 || ackStart > int.MaxValue - ackCount)
+                return false;
+        }
+
+        MsgType type = (MsgType)packet[headerSize];
+
+        if (!System.Enum.IsDefined(typeof(MsgType), type))
+            return false;
+
+        bool needsAck = type != MsgType.AckOnly;
+
+        if (!needsAck && packet.Length != headerSize + 1)
+            return false;
+
+        if (type == MsgType.Events || type == MsgType.Input || type == MsgType.ReliableReplication)
+        {
+            if (!ReliableChannel.ValidatePacket(packet, headerSize))
+                return false;
+        }
 
         using (MemoryStream stream = new MemoryStream(packet))
+
         using (BinaryReader reader = new BinaryReader(stream))
         {
             bool accepted = delivery.ProcessSequenceNumber(reader, needsAck);

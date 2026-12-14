@@ -15,11 +15,11 @@ using UnityEngine;
 
     public class DeliveryNotificationManager
     {
-        // The time in seconds, Time.time on the slides. The test scene replaces it to replay exact
-        // situations (a lost packet, a late ack). In your game, leave it as it is.
-        public Func<float> clock = () => Time.time;
+    // The time in seconds, Time.time on the slides. The test scene replaces it to replay exact
+    // situations (a lost packet, a late ack). In your game, leave it as it is.
+    public Func<float> clock = () => Time.realtimeSinceStartup;
 
-        public float timeout = 0.5f;                                // the deadline, slide 15
+    public float timeout = 2f;                                // the deadline, slide 15
         public float rtt;                                           // smoothed, in seconds
         public int dispatched, delivered, dropped;                  // statistics, slide 32
         public Action<int> onDeliverySuccess, onDeliveryFailure;    // what the game listens to, slide 23
@@ -101,19 +101,32 @@ using UnityEngine;
         public void ProcessAcks(BinaryReader reader)
         {
             if (!reader.ReadBoolean()) return;                      // hasAcks false, no range in this packet
-            int nextAcked = reader.ReadInt32();                     // the start of the range
-            int onePastAcked = nextAcked + reader.ReadByte();       // the first number after the range
+            int nextAcked = reader.ReadInt32();
 
-            // ----------------------------------------------------------------------------- TODO 3 ---
-            //  Goal: walk m_inFlight from the oldest packet, while the range is not used up and
-            //  something is left in flight (slides 14 and 16). Three cases for m_inFlight[0]:
-            //    older than nextAcked     never acked, lost. Remove it, Failure(its sequence)
-            //    equal to nextAcked       acked. Remove it, Success(its sequence, its time), nextAcked++
-            //    newer than nextAcked     nextAcked is no longer in flight, its deadline passed.
-            //                             Skip to it, nextAcked = its sequence
-            //  Every pass of the loop must remove a packet or move nextAcked, or Unity freezes.
-            //  Test scene when it works:  (f) clean link, 200 packets, 200 delivered once each, 0 dropped
-            while (nextAcked < onePastAcked && m_inFlight.Count > 0)   // slide 16
+            int ackCount = reader.ReadByte();
+
+            if (nextAcked < 0 || ackCount == 0 || nextAcked > int.MaxValue - ackCount)
+            {
+                return;
+            }
+
+            int onePastAcked = nextAcked + ackCount;
+
+            if (onePastAcked > m_nextOutgoingSequence)
+            {
+                return;
+            }
+
+        // ----------------------------------------------------------------------------- TODO 3 ---
+        //  Goal: walk m_inFlight from the oldest packet, while the range is not used up and
+        //  something is left in flight (slides 14 and 16). Three cases for m_inFlight[0]:
+        //    older than nextAcked     never acked, lost. Remove it, Failure(its sequence)
+        //    equal to nextAcked       acked. Remove it, Success(its sequence, its time), nextAcked++
+        //    newer than nextAcked     nextAcked is no longer in flight, its deadline passed.
+        //                             Skip to it, nextAcked = its sequence
+        //  Every pass of the loop must remove a packet or move nextAcked, or Unity freezes.
+        //  Test scene when it works:  (f) clean link, 200 packets, 200 delivered once each, 0 dropped
+        while (nextAcked < onePastAcked && m_inFlight.Count > 0)   // slide 16
             {
                 var packet = m_inFlight[0];
                 if (packet.sequence < nextAcked)                    // older than the ack, never acked

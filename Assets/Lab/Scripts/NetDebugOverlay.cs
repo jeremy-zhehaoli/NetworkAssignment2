@@ -24,7 +24,7 @@ using UnityEngine;
 
 public class NetDebugOverlay : MonoBehaviour
 {
-    public bool visible = true;
+    public bool visible = false;
 
     public static int NetworkedObjects;
 
@@ -48,7 +48,14 @@ public class NetDebugOverlay : MonoBehaviour
 
     public static void AddSlider(string label, Func<float> get, Action<float> set, float min, float max)
     {
+        s_sliders.RemoveAll(s => s.label == label);
+
         s_sliders.Add((label, get, set, min, max));
+    }
+
+    public static void RemoveSlider(string label)
+    {
+        s_sliders.RemoveAll(s => s.label == label);
     }
 
     public static void AddButton(string label, Action click) { s_buttons.Add((label, click)); }

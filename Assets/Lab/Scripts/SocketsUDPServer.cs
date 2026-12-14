@@ -214,6 +214,21 @@ public class SocketsUDPServer : MonoBehaviour
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
 
+        while (m_inbox.TryDequeue(out _))
+        {
+        }
+
+        NetDebugOverlay.RemoveSlider("Server Latency (s)");
+        NetDebugOverlay.RemoveSlider("Server Jitter (s)");
+        NetDebugOverlay.RemoveSlider("Server Packet Loss");
+
+        NetDebugOverlay.SetLine("Server RTT", null);
+        NetDebugOverlay.SetLine("Server Observed Loss", null);
+        NetDebugOverlay.SetLine("Server In Flight", null);
+        NetDebugOverlay.SetLine("Server Unacked", null);
+        NetDebugOverlay.SetLine("Server Pending ACKs", null);
+        NetDebugOverlay.SetLine("Server Sim Queue", null);
+
         Log("[SERVER] Stopped");
     }
 
@@ -270,8 +285,6 @@ public class SocketsUDPServer : MonoBehaviour
 
             int netId = player.GetComponent<NetObject>().id;
             m_clientNetId[clients[i]] = netId;
-
-            SendString("YOUR_ID:" + netId, clients[i]);
         }
 
         m_worldReady = true;
@@ -332,6 +345,8 @@ public class SocketsUDPServer : MonoBehaviour
             OnPacketReceived(packet.data, packet.from);
         }
 
+        CleanupUnknownConnections();
+
         InitializeSimulator();
 
         if (m_sim != null)
@@ -373,7 +388,7 @@ public class SocketsUDPServer : MonoBehaviour
             startRequested = false;
             gameStarted = true;
 
-            Broadcast("START_THE_GAME");
+            BroadcastReliable("START_THE_GAME");
 
             Debug.Log("[SERVER] Starting GameScene");
 
@@ -391,13 +406,14 @@ public class SocketsUDPServer : MonoBehaviour
         }
 
 
-        m_timeoutCheckTimer += Time.deltaTime;
+        m_timeoutCheckTimer += Time.unscaledDeltaTime;
 
         if (m_timeoutCheckTimer >= 0.5f)
         {
             m_timeoutCheckTimer = 0f;
             CheckTimeouts();
         }
+        UpdateNetworkOverlay();
     }
     void Tick()
     {
@@ -451,6 +467,73 @@ public class SocketsUDPServer : MonoBehaviour
         ReceiveLoop();
     }
 
+    void RegisterNetworkOverlay()
+    {
+        NetDebugOverlay.AddSlider("Server Latency (s)",() => simLatency,v => simLatency = v,0f, 0.5f);
+
+        NetDebugOverlay.AddSlider("Server Jitter (s)",() => simJitter,v => simJitter = v,0f, 0.1f);
+
+        NetDebugOverlay.AddSlider("Server Packet Loss",() => simDropChance,v => simDropChance = v,0f, 0.5f);
+    }
+
+    void UpdateNetworkOverlay()
+    {
+        if (!m_running)
+            return;
+
+        int inFlight = 0;
+        int unacked = 0;
+        int pendingAcks = 0;
+
+        int delivered = 0;
+        int dropped = 0;
+
+        float totalRtt = 0f;
+        int connections = 0;
+
+        foreach (var entry in m_connections)
+        {
+            ClientConnection connection = entry.Value;
+
+            if (!m_knownClients.Contains(entry.Key))
+                continue;
+
+            inFlight += connection.delivery.InFlight;
+
+            pendingAcks += connection.delivery.PendingAcks;
+
+            delivered += connection.delivery.delivered;
+
+            dropped += connection.delivery.dropped;
+
+            unacked += connection.events.Unacked;
+
+            unacked += connection.input.Unacked;
+
+            unacked += connection.replication.Unacked;
+
+            totalRtt += connection.delivery.rtt;
+
+            connections++;
+        }
+
+        float averageRtt = connections > 0 ? totalRtt / connections : 0f;
+
+        float loss = delivered + dropped > 0 ? dropped / (float)(delivered + dropped) : 0f;
+
+        NetDebugOverlay.SetLine("Server RTT",(averageRtt * 1000f).ToString("F1") + " ms");
+
+        NetDebugOverlay.SetLine("Server Observed Loss",(loss * 100f).ToString("F1") + "%");
+
+        NetDebugOverlay.SetLine("Server In Flight",inFlight.ToString());
+
+        NetDebugOverlay.SetLine("Server Unacked",unacked.ToString());
+
+        NetDebugOverlay.SetLine("Server Pending ACKs",pendingAcks.ToString());
+
+        NetDebugOverlay.SetLine("Server Sim Queue",m_sim != null ? m_sim.Pending.ToString() : "0");
+    }
+
     void InitializeSimulator()
     {
         if (m_sim != null || m_socket == null)
@@ -461,6 +544,25 @@ public class SocketsUDPServer : MonoBehaviour
         m_sim.latency = simLatency;
         m_sim.jitter = simJitter;
         m_sim.dropChance = simDropChance;
+        RegisterNetworkOverlay();
+    }
+
+    void CleanupUnknownConnections()
+    {
+        List<EndPoint> unknownClients = new List<EndPoint>();
+
+        foreach (var entry in m_connections)
+        {
+            if (!m_knownClients.Contains(entry.Key))
+            {
+                unknownClients.Add(entry.Key);
+            }
+        }
+
+        foreach (EndPoint client in unknownClients)
+        {
+            m_connections.Remove(client);
+        }
     }
 
     ClientConnection GetOrCreateConnection(EndPoint client)
@@ -531,6 +633,8 @@ public class SocketsUDPServer : MonoBehaviour
 
         byte[] packet = ReliablePacket.Wrap(payload,connection.delivery,out int sequence);
 
+        NetDebugOverlay.CountSent(packet.Length);
+
         m_sim.Send(packet, to);
 
         return sequence;
@@ -539,6 +643,18 @@ public class SocketsUDPServer : MonoBehaviour
     public void SendString(string text, EndPoint to)
     {
         SendPacket(Serializer.SerializeText(text), to);
+    }
+
+    void SendReliableString(string text, EndPoint to)
+    {
+        if (!m_connections.TryGetValue(to, out ClientConnection connection))
+        {
+            return;
+        }
+
+        byte[] message = Serializer.SerializeText(text);
+
+        connection.events.Send(message);
     }
 
     void ReceiveLoop()
@@ -696,6 +812,21 @@ public class SocketsUDPServer : MonoBehaviour
         }
     }
 
+    void BroadcastReliable(string message)
+    {
+        EndPoint[] targets;
+
+        lock (m_knownClients)
+        {
+            targets = new List<EndPoint>(m_knownClients).ToArray();
+        }
+
+        foreach (EndPoint target in targets)
+        {
+            SendReliableString(message, target);
+        }
+    }
+
     void BroadcastPacket(byte[] packet)
     {
         EndPoint[] targets;
@@ -708,6 +839,27 @@ public class SocketsUDPServer : MonoBehaviour
         {
             SendPacket(packet, target);
         }
+    }
+
+    void SendLobbyState(EndPoint to)
+    {
+        string[] names;
+        int currentPlayers;
+
+        lock (m_knownClients)
+        {
+            names = new List<string>(m_playerNames.Values).ToArray();
+
+            currentPlayers = m_playerNames.Count;
+        }
+
+        string playersMessage = "PLAYERS:" + string.Join(",", names);
+
+        string roomMessage = "ROOM:" + currentPlayers + "/" + Mathf.Max(1, maxPlayers);
+
+        SendString(playersMessage, to);
+
+        SendString(roomMessage, to);
     }
 
     void BroadcastPlayerList()
@@ -758,6 +910,11 @@ public class SocketsUDPServer : MonoBehaviour
     }
     void OnPacketReceived(byte[] data, EndPoint from)
     {
+        if (data == null)
+            return;
+
+        NetDebugOverlay.CountReceived(data.Length);
+
         ClientConnection connection = GetOrCreateConnection(from);
 
         if (!ReliablePacket.TryUnwrap(data,connection.delivery,out byte[] payload))
@@ -794,7 +951,11 @@ public class SocketsUDPServer : MonoBehaviour
 
                         if (gameStarted)
                         {
-                            SendString("START_THE_GAME", from); //send multiple times in case its lost by udp (maybe not the optimal way to do so but for now)
+                            SendString("START_THE_GAME", from);
+                        }
+                        else
+                        {
+                            SendLobbyState(from);
                         }
                     }
 
@@ -804,28 +965,36 @@ public class SocketsUDPServer : MonoBehaviour
                 Log("[SERVER] Received: " + text + " from " + from);
                 if (text.StartsWith("READY:"))
                 {
+                    if (!m_worldReady)
+                        return;
+
+                    if (!m_knownClients.Contains(from))
+                        return;
+
                     int readyId;
-                    if (m_clientNetId.TryGetValue(from, out readyId)) 
+
+                    if (!m_clientNetId.TryGetValue(from, out readyId))
+                        return;
+
+                    ClientConnection readyConnection = GetOrCreateConnection(from);
+
+                    if (!readyConnection.sceneReady)
                     {
-                        SendString("YOUR_ID:" + readyId, from);
+                        List<byte[]> snapshot = m_replication.WriteFullSnapshot();
 
-                        ClientConnection readyConnection = GetOrCreateConnection(from);
-
-                        if (!readyConnection.sceneReady && m_worldReady)
+                        foreach (byte[] message in snapshot)
                         {
-                            List<byte[]> snapshot = m_replication.WriteFullSnapshot();
-
-                            foreach (byte[] message in snapshot)
-                            {
-                                readyConnection.replication.Send(message);
-                            }
-
-                            readyConnection.sceneReady = true;
+                            readyConnection.replication.Send(message);
                         }
+
+                        readyConnection.sceneReady = true;
                     }
+
+                    SendString("YOUR_ID:" + readyId, from);
 
                     return;
                 }
+
                 if (text.StartsWith("LEAVE:"))
                 {
                     RemoveClient(from, "left");
@@ -846,7 +1015,7 @@ public class SocketsUDPServer : MonoBehaviour
                     {
                         bool alreadyJoined = m_playerNames.ContainsKey(from);
 
-                        roomFull = !alreadyJoined && m_playerNames.Count >= Mathf.Max(1, maxPlayers);
+                        roomFull = !alreadyJoined && (gameStarted || m_playerNames.Count >= Mathf.Max(1, maxPlayers));
 
                         if (!roomFull)
                         {
@@ -858,7 +1027,7 @@ public class SocketsUDPServer : MonoBehaviour
                     if (roomFull)
                     {
                         Log("[SERVER] Room is full. Rejected: " + playerName);
-                        SendString("FULL:Room is full", from);
+                        SendString(gameStarted ? "FULL: Game already started" : "FULL: Room is full",from);
                         return;
                     }
 
@@ -871,7 +1040,14 @@ public class SocketsUDPServer : MonoBehaviour
 
                     Log("[SERVER] Player joined: " + playerName);
 
+                    SendChatSession(from);
+
                     BroadcastPlayerList();
+
+                    if (gameStarted)
+                    {
+                        SendString("START_THE_GAME", from);
+                    }
                 }
 
                 else if (text.StartsWith("CHAT:"))

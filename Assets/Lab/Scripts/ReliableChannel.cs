@@ -26,11 +26,21 @@ using System.IO;
         public int Unacked { get { return m_unacked.Count; } }
         public int timesWritten;                                    // messages written, copies included
 
-        // ---------------------------------------------------------------- given, slides 25 and 26 ---
+    // ---------------------------------------------------------------- given, slides 25 and 26 ---
 
-        public void Send(byte[] data) { m_unacked.Add((m_nextId++, data)); }
+    public void Send(byte[] data)
+    {
+        if (data == null || data.Length == 0 || data.Length > 1179)
+        {
+            UnityEngine.Debug.LogError("[ReliableChannel] Invalid message size.");
 
-        public byte[] WritePacket()                                 // once per tick, null when nothing waits
+            return;
+        }
+
+        m_unacked.Add((m_nextId++, data));
+    }
+
+    public byte[] WritePacket()                                 // once per tick, null when nothing waits
         {
             if (m_unacked.Count == 0) return null;
             int count = 0;
@@ -81,9 +91,56 @@ using System.IO;
                 m_unacked.RemoveAll(m => m.id <= last);
         }
 
-        // ------------------------------------------------------------------------- receiving ---
+    public static bool ValidatePacket(byte[] packet, int offset)
+    {
+        if (packet == null || offset < 0 || offset > packet.Length - 5)
+            return false;
 
-        public void ReadPacket(BinaryReader reader, Action<byte[]> handle)   // MsgType already read
+        if (packet.Length - offset > 1190)
+            return false;
+
+        using (MemoryStream stream = new MemoryStream(packet))
+
+        using (BinaryReader reader = new BinaryReader(stream))
+        {
+            stream.Position = offset;
+
+            reader.ReadByte();
+
+            int count = reader.ReadInt32();
+
+            if (count <= 0 || count > 32)
+                return false;
+
+            int previousId = -1;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (stream.Length - stream.Position < 6)
+                    return false;
+
+                int id = reader.ReadInt32();
+
+                int length = reader.ReadUInt16();
+
+                if (id < 0 || id == int.MaxValue || length <= 0 || length > 1179 || length > stream.Length - stream.Position)
+                    return false;
+
+                if (i > 0 && id != previousId + 1)
+                    return false;
+
+                previousId = id;
+
+                stream.Position += length;
+            }
+
+            return stream.Position == stream.Length;
+        }
+    }
+
+    // ------------------------------------------------------------------------- receiving ---
+
+    public void ReadPacket(BinaryReader reader, Action<byte[]> handle)   // MsgType already read
         {
             int count = reader.ReadInt32();
             for (int i = 0; i < count; i++)

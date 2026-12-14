@@ -50,8 +50,8 @@ public class NetSim
     public void Send(byte[] data, EndPoint to)
     {
         if (Random.value < dropChance) return;                        // lost
-        float delay = latency + Random.Range(-jitter, jitter);         // jitter, may reorder
-        m_queue.Add((Time.time + delay, data, to));
+        float delay = Mathf.Max(0f,latency + Random.Range(-jitter, jitter)); // jitter, may reorder
+        m_queue.Add((Time.realtimeSinceStartup + delay,data,to));
     }
 
     // --------------------------------------------------------------------------------- TODO 5 ---
@@ -63,7 +63,7 @@ public class NetSim
     public void Update()
     {
         for (int i = 0; i < m_queue.Count;)                         // in order, so no jitter means no reordering
-            if (Time.time >= m_queue[i].at)
+            if (Time.realtimeSinceStartup >= m_queue[i].at)
             {
                 m_socket.SendTo(m_queue[i].data, m_queue[i].to);
                 m_queue.RemoveAt(i);                                   // the next one moves into i
