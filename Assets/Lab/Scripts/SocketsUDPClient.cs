@@ -27,6 +27,11 @@ public class SocketsUDPClient : MonoBehaviour
     const int MaxPacketSize = 64 * 1024;
 
     Socket m_socket;                                          // the only socket
+    NetSim m_sim;
+    [SerializeField] float simLatency = 0f;
+    [SerializeField] float simJitter = 0f;
+    [SerializeField] float simDropChance = 0f;
+    volatile bool m_joinRequested;
     EndPoint m_serverEndPoint;                                // where your messages go
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<byte[]> m_inbox = new ConcurrentQueue<byte[]>();
@@ -37,6 +42,14 @@ public class SocketsUDPClient : MonoBehaviour
     string m_playerList = "";
     string m_roomInfo = "";
     string m_joinError = "";
+
+    // Reliable UDP
+    DeliveryNotificationManager m_delivery;
+    ReliableChannel m_eventsChannel;
+    ReliableChannel m_inputChannel;
+    ReliableChannel m_replicationChannel;
+    float m_reliableTimer = 0f;
+    const float ReliableInterval = 0.05f;
 
     // TCP chat integration
     [SerializeField] private SocketsTCPClient tcpChatClient;
@@ -68,6 +81,39 @@ public class SocketsUDPClient : MonoBehaviour
 
     public bool IsRunning { get { return m_running; } }
 
+    void InitializeSimulator()
+    {
+        if (m_sim != null || m_socket == null)
+            return;
+
+        m_sim = new NetSim(m_socket);
+
+        m_sim.latency = simLatency;
+        m_sim.jitter = simJitter;
+        m_sim.dropChance = simDropChance;
+    }
+
+    void InitializeReliability()
+    {
+        m_reliableTimer = 0f;
+
+        m_delivery = new DeliveryNotificationManager();
+
+        m_eventsChannel = new ReliableChannel(MsgType.Events);
+
+        m_inputChannel = new ReliableChannel(MsgType.Input);
+
+        m_replicationChannel = new ReliableChannel(MsgType.ReliableReplication);
+
+        m_delivery.onDeliverySuccess += m_eventsChannel.HandleDeliverySuccess;
+
+        m_delivery.onDeliveryFailure += m_eventsChannel.HandleDeliveryFailure;
+
+        m_delivery.onDeliverySuccess += m_inputChannel.HandleDeliverySuccess;
+
+        m_delivery.onDeliveryFailure += m_inputChannel.HandleDeliveryFailure;
+    }
+
     void Start()
     {
         Application.runInBackground = true;
@@ -78,6 +124,7 @@ public class SocketsUDPClient : MonoBehaviour
     public void StartNetwork()
     {
         if (m_running) return;
+        InitializeReliability();
         m_joinConfirmed = false;
         m_playerList = "";
         m_running = true;
@@ -119,6 +166,13 @@ public class SocketsUDPClient : MonoBehaviour
         Thread[] threads;
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
+
+        m_delivery = null;
+        m_eventsChannel = null;
+        m_inputChannel = null;
+        m_replicationChannel = null;
+        m_sim = null;
+        m_joinRequested = false;
 
         Log("[CLIENT] Stopped");
     }
@@ -179,6 +233,45 @@ public class SocketsUDPClient : MonoBehaviour
 
         if (m_running)
         {
+            InitializeSimulator();
+
+            if (m_joinRequested)
+            {
+                m_joinRequested = false;
+
+                SendString("JOIN:" + userName);
+            }
+
+            if (m_sim != null)
+            {
+                m_sim.latency = simLatency;
+                m_sim.jitter = simJitter;
+                m_sim.dropChance = simDropChance;
+
+                try
+                {
+                    m_sim.Update();
+                }
+                catch (SocketException e)
+                {
+                    Log("[CLIENT] NetSim send failed: " + e.SocketErrorCode);
+                }
+                catch (ObjectDisposedException) { }
+            }
+
+            if (m_delivery != null)
+            {
+                m_delivery.ProcessTimedOutPackets();
+            }
+
+            m_reliableTimer += Time.unscaledDeltaTime;
+
+            if (m_reliableTimer >= ReliableInterval)
+            {
+                m_reliableTimer = 0f;
+
+                TickReliable();
+            }
 
             if (m_localPlayerCube != null)
             {
@@ -246,17 +339,56 @@ public class SocketsUDPClient : MonoBehaviour
         ReceiveLoop();
     }
 
-    public void SendPacket(byte[] payload)
+    void FlushReliableChannel(ReliableChannel channel)
     {
-        if (m_socket == null || m_serverEndPoint == null || payload == null) return;
+        if (channel == null)
+            return;
 
-        try
+        byte[] payload = channel.WritePacket();
+
+        if (payload == null)
+            return;
+
+        int sequence = SendPacket(payload);
+
+        if (sequence >= 0)
         {
-            int sent = SendRaw(m_socket, payload, m_serverEndPoint);                 // TODO 4
-            if (sent < 0) WarnTodo(4, "SendRaw() is not implemented yet");
+            channel.OnSent(sequence);
         }
-        catch (SocketException e) { Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
-        catch (ObjectDisposedException) { }
+    }
+
+    void TickReliable()
+    {
+        if (m_delivery == null)
+            return;
+
+        FlushReliableChannel(m_eventsChannel);
+
+        FlushReliableChannel(m_inputChannel);
+
+        if (m_delivery.PendingAcks > 0)
+        {
+            SendPacket(new byte[]
+            {
+            (byte)MsgType.AckOnly
+            });
+        }
+    }
+
+    public int SendPacket(byte[] payload)
+    {
+        if (m_socket == null || m_serverEndPoint == null || payload == null || m_delivery == null)
+        {
+            return -1;
+        }
+
+        InitializeSimulator();
+
+        byte[] packet = ReliablePacket.Wrap(payload,m_delivery,out int sequence);
+
+        m_sim.Send(packet, m_serverEndPoint);
+
+        return sequence;
     }
 
     public void SendString(string text)
@@ -303,9 +435,23 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnPacketReceived(byte[] data)
     {
+        if (m_delivery == null)
+            return;
+
+        if (!ReliablePacket.TryUnwrap(data,m_delivery,out byte[] payload))
+        {
+            return;
+        }
+
+        data = payload;
+
         m_lastHeardFromServer = Time.realtimeSinceStartup;
 
         MsgType type = Serializer.GetMessageType(data);
+
+        if (type == MsgType.AckOnly)
+            return;
+
         switch (type) 
         {
             case MsgType.Text:
@@ -397,6 +543,25 @@ public class SocketsUDPClient : MonoBehaviour
                 PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
                 break;
 
+            case MsgType.ReliableReplication:
+                {
+                    if (!m_sceneReady || m_replication == null || m_replicationChannel == null)
+                    {
+                        break;
+                    }
+
+                    using (MemoryStream stream = new MemoryStream(data))
+
+                    using (BinaryReader reliableReader = new BinaryReader(stream))
+                    {
+                        reliableReader.ReadByte();
+
+                        m_replicationChannel.ReadPacket(reliableReader,message => m_replication.ReadReliableMessage(message));
+                    }
+
+                    break;
+                }
+
             case MsgType.Replication:
                 if (!m_sceneReady) break;
                 BinaryReader reader = new BinaryReader(new MemoryStream(data));
@@ -418,7 +583,10 @@ public class SocketsUDPClient : MonoBehaviour
         bool key = Input.GetKeyDown(m_shootKey) && GUIUtility.keyboardControl == 0;
         if (!clicked && !key) return;
 
-        SendPacket(Serializer.SerializeShoot(GetAimDirection()));
+        if (m_eventsChannel != null)
+        {
+            m_eventsChannel.Send(Serializer.SerializeShoot(GetAimDirection()));
+        }
     }
 
     Vector3 GetAimDirection()
@@ -626,7 +794,7 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnStarted()
     {
-        SendString("JOIN:" + userName);     
+        m_joinRequested = true;
     }
 
     int SendRaw(Socket socket, byte[] data, EndPoint to)

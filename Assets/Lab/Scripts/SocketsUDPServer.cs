@@ -25,8 +25,43 @@ public class SocketsUDPServer : MonoBehaviour
 
     struct Packet { public byte[] data; public EndPoint from; }
 
+    class ClientConnection
+    {
+        public readonly DeliveryNotificationManager delivery = new DeliveryNotificationManager();
+
+        public readonly ReliableChannel events = new ReliableChannel(MsgType.Events);
+
+        public readonly ReliableChannel input = new ReliableChannel(MsgType.Input);
+
+        public readonly ReliableChannel replication = new ReliableChannel(MsgType.ReliableReplication);
+
+        public bool sceneReady = false;
+
+        public ClientConnection()
+        {
+            delivery.onDeliverySuccess += events.HandleDeliverySuccess;
+
+            delivery.onDeliveryFailure += events.HandleDeliveryFailure;
+
+            delivery.onDeliverySuccess += input.HandleDeliverySuccess;
+
+            delivery.onDeliveryFailure += input.HandleDeliveryFailure;
+
+            delivery.onDeliverySuccess += replication.HandleDeliverySuccess;
+
+            delivery.onDeliveryFailure += replication.HandleDeliveryFailure;
+        }
+    }
+
     Socket m_socket;                                                       // the only socket
+    NetSim m_sim;
+    [SerializeField] float simLatency = 0f;
+    [SerializeField] float simJitter = 0f;
+    [SerializeField] float simDropChance = 0f;
     readonly HashSet<EndPoint> m_knownClients = new HashSet<EndPoint>();   // your client list
+    readonly Dictionary<EndPoint, ClientConnection> m_connections = new Dictionary<EndPoint, ClientConnection>(); //reliable UDP
+    float m_reliableTimer = 0f;
+    const float ReliableInterval = 0.05f;
     readonly Dictionary<EndPoint, string> m_playerNames = new Dictionary<EndPoint, string>();
     readonly Dictionary<EndPoint, float> m_lastHeard = new Dictionary<EndPoint, float>();   // last time each client wrote
     readonly List<Thread> m_threads = new List<Thread>();
@@ -165,6 +200,11 @@ public class SocketsUDPServer : MonoBehaviour
             m_lastHeard.Clear();
         }
 
+        m_connections.Clear();
+
+        m_sim = null;
+        m_reliableTimer = 0f;
+
         Reset_();
 
         gameStarted = false;
@@ -283,6 +323,7 @@ public class SocketsUDPServer : MonoBehaviour
         }
 
     }
+
     void Update()
     {
         Packet packet;
@@ -290,6 +331,43 @@ public class SocketsUDPServer : MonoBehaviour
         {
             OnPacketReceived(packet.data, packet.from);
         }
+
+        InitializeSimulator();
+
+        if (m_sim != null)
+        {
+            m_sim.latency = simLatency;
+            m_sim.jitter = simJitter;
+            m_sim.dropChance = simDropChance;
+
+            try
+            {
+                m_sim.Update();
+            }
+            catch (SocketException e)
+            {
+                Log("[SERVER] NetSim send failed: " + e.SocketErrorCode);
+            }
+            catch (ObjectDisposedException) { }
+        }
+
+        foreach (ClientConnection connection in m_connections.Values)
+        {
+            connection.delivery.ProcessTimedOutPackets();
+        }
+
+        if (m_running)
+        {
+            m_reliableTimer += Time.unscaledDeltaTime;
+
+            if (m_reliableTimer >= ReliableInterval)
+            {
+                m_reliableTimer = 0f;
+
+                TickReliable();
+            }
+        }
+
         if (startRequested && !gameStarted && m_running && m_socket != null)
         {
             startRequested = false;
@@ -323,14 +401,38 @@ public class SocketsUDPServer : MonoBehaviour
     }
     void Tick()
     {
-        foreach (KeyValuePair<int, GameObject> keyValuePair in m_linking.Objects) 
+        List<byte[]> reliableMessages = m_replication.WriteReliableMessages();
+
+        foreach (var entry in m_connections)
+        {
+            ClientConnection connection = entry.Value;
+
+            if (!connection.sceneReady)
+                continue;
+
+            foreach (byte[] message in reliableMessages)
+            {
+                connection.replication.Send(message);
+            }
+        }
+
+        foreach (KeyValuePair<int, GameObject> keyValuePair in m_linking.Objects)
         {
             m_replication.MarkUpdate(keyValuePair.Key);
         }
 
-
         byte[] packet = m_replication.WritePacket();
-        if (packet != null) BroadcastPacket(packet);
+
+        if (packet == null)
+            return;
+
+        foreach (var entry in m_connections)
+        {
+            if (entry.Value.sceneReady)
+            {
+                SendPacket(packet, entry.Key);
+            }
+        }
     }
     void ServerThread()
     {
@@ -349,18 +451,89 @@ public class SocketsUDPServer : MonoBehaviour
         ReceiveLoop();
     }
 
-    // Sends one datagram. Note the difference with TCP: you must say WHERE every single time.
-    public void SendPacket(byte[] payload, EndPoint to)
+    void InitializeSimulator()
     {
-        if (m_socket == null || to == null || payload == null) return;
+        if (m_sim != null || m_socket == null)
+            return;
 
-        try
+        m_sim = new NetSim(m_socket);
+
+        m_sim.latency = simLatency;
+        m_sim.jitter = simJitter;
+        m_sim.dropChance = simDropChance;
+    }
+
+    ClientConnection GetOrCreateConnection(EndPoint client)
+    {
+        if (!m_connections.TryGetValue(client, out ClientConnection connection))
         {
-            int sent = SendRaw(m_socket, payload, to);                               
-            if (sent < 0) WarnTodo(2, "SendRaw() is not implemented yet");
+            connection = new ClientConnection();
+            m_connections.Add(client, connection);
         }
-        catch (SocketException e) { Log("[SERVER] Send failed: " + e.SocketErrorCode); }
-        catch (ObjectDisposedException) { }
+
+        return connection;
+    }
+
+    void FlushReliableChannel(ReliableChannel channel, EndPoint to)
+    {
+        if (channel == null)
+            return;
+
+        byte[] payload = channel.WritePacket();
+
+        if (payload == null)
+            return;
+
+        int sequence = SendPacket(payload, to);
+
+        if (sequence >= 0)
+        {
+            channel.OnSent(sequence);
+        }
+    }
+
+    void TickReliable()
+    {
+        foreach (var entry in m_connections)
+        {
+            EndPoint target = entry.Key;
+
+            ClientConnection connection = entry.Value;
+
+            FlushReliableChannel(connection.events, target);
+
+            FlushReliableChannel(connection.input, target);
+
+            if (connection.sceneReady)
+            {
+                FlushReliableChannel(connection.replication, target);
+            }
+
+            if (connection.delivery.PendingAcks > 0)
+            {
+                SendPacket(new byte[]
+                {
+                (byte)MsgType.AckOnly
+                }, target);
+            }
+        }
+    }
+
+    // Sends one datagram. Note the difference with TCP: you must say WHERE every single time.
+    public int SendPacket(byte[] payload, EndPoint to)
+    {
+        if (m_socket == null || to == null || payload == null)
+            return -1;
+
+        InitializeSimulator();
+
+        ClientConnection connection = GetOrCreateConnection(to);
+
+        byte[] packet = ReliablePacket.Wrap(payload,connection.delivery,out int sequence);
+
+        m_sim.Send(packet, to);
+
+        return sequence;
     }
 
     public void SendString(string text, EndPoint to)
@@ -585,6 +758,15 @@ public class SocketsUDPServer : MonoBehaviour
     }
     void OnPacketReceived(byte[] data, EndPoint from)
     {
+        ClientConnection connection = GetOrCreateConnection(from);
+
+        if (!ReliablePacket.TryUnwrap(data,connection.delivery,out byte[] payload))
+        {
+            return;
+        }
+
+        data = payload;
+
         MsgType type = Serializer.GetMessageType(data);
 
         // Any packet from a known client means it is still there
@@ -593,6 +775,9 @@ public class SocketsUDPServer : MonoBehaviour
             if (m_knownClients.Contains(from))
                 m_lastHeard[from] = Time.realtimeSinceStartup;
         }
+        
+        if (type == MsgType.AckOnly)
+            return;
 
         switch (type)
         {
@@ -609,7 +794,7 @@ public class SocketsUDPServer : MonoBehaviour
 
                         if (gameStarted)
                         {
-                            SendString("START_THE_GANE", from); //send multiple times in case its lost by udp (maybe not the optimal way to do so but for now)
+                            SendString("START_THE_GAME", from); //send multiple times in case its lost by udp (maybe not the optimal way to do so but for now)
                         }
                     }
 
@@ -623,6 +808,20 @@ public class SocketsUDPServer : MonoBehaviour
                     if (m_clientNetId.TryGetValue(from, out readyId)) 
                     {
                         SendString("YOUR_ID:" + readyId, from);
+
+                        ClientConnection readyConnection = GetOrCreateConnection(from);
+
+                        if (!readyConnection.sceneReady && m_worldReady)
+                        {
+                            List<byte[]> snapshot = m_replication.WriteFullSnapshot();
+
+                            foreach (byte[] message in snapshot)
+                            {
+                                readyConnection.replication.Send(message);
+                            }
+
+                            readyConnection.sceneReady = true;
+                        }
                     }
 
                     return;
@@ -665,6 +864,8 @@ public class SocketsUDPServer : MonoBehaviour
 
                     if (isNewClient)
                     {
+                        GetOrCreateConnection(from);
+
                         Log("[SERVER] New client: " + from);
                     }
 
@@ -715,12 +916,21 @@ public class SocketsUDPServer : MonoBehaviour
                 break;
             }
 
-            case MsgType.Shoot:
-            
-                HandleShoot(from, Serializer.DeserializeShoot(data));
-                break;
+            case MsgType.Events:
+                {
+                    if (!m_knownClients.Contains(from))
+                        break;
 
-            
+                    using (MemoryStream stream = new MemoryStream(data))
+                    using (BinaryReader reader = new BinaryReader(stream))
+                    {
+                        reader.ReadByte();
+
+                        connection.events.ReadPacket(reader,message => HandleReliableEvent(message, from));
+                    }
+
+                    break;
+                }
 
             default:
 
@@ -728,11 +938,30 @@ public class SocketsUDPServer : MonoBehaviour
         }
         }
 
-        
+    void HandleReliableEvent(byte[] data, EndPoint from)
+    {
+        if (data == null || data.Length == 0)
+            return;
 
+        if (!m_knownClients.Contains(from))
+            return;
 
+        MsgType type = Serializer.GetMessageType(data);
 
+        switch (type)
+        {
+            case MsgType.Shoot:
 
+                if (data.Length != 9)
+                    return;
+
+                HandleShoot(from,Serializer.DeserializeShoot(data));
+                break;
+
+            default:
+                break;
+        }
+    }
 
     void HandleShoot(EndPoint from, Vector3 direction)
     {
@@ -843,6 +1072,8 @@ public class SocketsUDPServer : MonoBehaviour
 
         if (!removed)
             return;
+
+        m_connections.Remove(client);
 
         int netId;
         if (m_clientNetId.TryGetValue(client, out netId))

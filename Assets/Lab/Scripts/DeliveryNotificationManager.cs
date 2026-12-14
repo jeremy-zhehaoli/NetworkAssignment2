@@ -34,24 +34,29 @@ using UnityEngine;
         public int PendingAcks { get { return m_pendingAcks.Count; } }
         public float Loss { get { return dropped + delivered == 0 ? 0f : dropped / (float)(dropped + delivered); } }
 
-        // ---------------------------------------------------------------------------- sending ---
+    // ---------------------------------------------------------------------------- sending ---
 
-        // --------------------------------------------------------------------------------- TODO 1 ---
-        //  Goal: the first 4 bytes of the header (slide 9). Take the next number and move the counter,
-        //  write it, count it in dispatched, and put the packet in m_inFlight with the time it left,
-        //  clock(). Return the number, the caller needs it later (slide 20).
-        //  Test scene when it works:  (a) header 5 bytes without acks, 10 with a range, 1 in flight
-        public int WriteSequenceNumber(BinaryWriter writer)
+    // --------------------------------------------------------------------------------- TODO 1 ---
+    //  Goal: the first 4 bytes of the header (slide 9). Take the next number and move the counter,
+    //  write it, count it in dispatched, and put the packet in m_inFlight with the time it left,
+    //  clock(). Return the number, the caller needs it later (slide 20).
+    //  Test scene when it works:  (a) header 5 bytes without acks, 10 with a range, 1 in flight
+    public int WriteSequenceNumber(BinaryWriter writer, bool track = true)
+    {
+        int sequence = m_nextOutgoingSequence++;
+        writer.Write(sequence);
+
+        if (track)
         {
-            int sequence = m_nextOutgoingSequence++;
-            writer.Write(sequence);
             dispatched++;
             m_inFlight.Add((sequence, clock()));
-            return sequence;
         }
 
-        // Given, slide 10. One range per packet, the oldest. Once written, it is crossed off.
-        public void WritePendingAcks(BinaryWriter writer)
+        return sequence;
+    }
+
+    // Given, slide 10. One range per packet, the oldest. Once written, it is crossed off.
+    public void WritePendingAcks(BinaryWriter writer)
         {
             bool hasAcks = m_pendingAcks.Count > 0;
             writer.Write(hasAcks);
@@ -62,25 +67,32 @@ using UnityEngine;
             }
         }
 
-        // -------------------------------------------------------------------------- receiving ---
+    // -------------------------------------------------------------------------- receiving ---
 
-        // --------------------------------------------------------------------------------- TODO 2 ---
-        //  Goal: read the other side's sequence (slides 11 and 12). Lower than m_nextExpectedSequence?
-        //  An old packet, return false and the caller drops it. Otherwise the next expected is its
-        //  number + 1, note it for the ack with AddPendingAck, and return true.
-        //  Test scene when it works:  (c) received 0, 1, 3, ranges [0, 2] then [3, 1]
-        //                             (d) received 0, 2, 1, packet 1 dropped
-        public bool ProcessSequenceNumber(BinaryReader reader)
-        {
-            int sequence = reader.ReadInt32();
-            if (sequence < m_nextExpectedSequence) return false;   // old packet, drop it
-            m_nextExpectedSequence = sequence + 1;                 // expected, or after some lost ones
-            AddPendingAck(sequence);
+    // --------------------------------------------------------------------------------- TODO 2 ---
+    //  Goal: read the other side's sequence (slides 11 and 12). Lower than m_nextExpectedSequence?
+    //  An old packet, return false and the caller drops it. Otherwise the next expected is its
+    //  number + 1, note it for the ack with AddPendingAck, and return true.
+    //  Test scene when it works:  (c) received 0, 1, 3, ranges [0, 2] then [3, 1]
+    //                             (d) received 0, 2, 1, packet 1 dropped
+    public bool ProcessSequenceNumber(BinaryReader reader, bool needsAck = true)
+    {
+        int sequence = reader.ReadInt32();
+
+        if (!needsAck)
             return true;
-        }
 
-        // Given, slide 12. Right after the last range? That range grows. If not, a new range.
-        void AddPendingAck(int sequence)
+        if (sequence < m_nextExpectedSequence)
+            return false;
+
+        m_nextExpectedSequence = sequence + 1;
+        AddPendingAck(sequence);
+
+        return true;
+    }
+
+    // Given, slide 12. Right after the last range? That range grows. If not, a new range.
+    void AddPendingAck(int sequence)
         {
             if (m_pendingAcks.Count == 0 || !m_pendingAcks[m_pendingAcks.Count - 1].ExtendIfShould(sequence))
                 m_pendingAcks.Add(new AckRange(sequence));

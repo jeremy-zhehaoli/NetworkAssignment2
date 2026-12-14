@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using Unity.VisualScripting;
 using UnityEngine;
 
@@ -8,6 +9,7 @@ public class ReplicationManagerClient
     readonly LinkingContext m_linking;
     readonly GameObject[] m_prefabs; //SAME ORDER!!!
     int m_lastSequence = -1;
+    readonly HashSet<int> m_destroyedObjects = new HashSet<int>();
 
     public Action<NetObject> OnCreated;
 
@@ -17,6 +19,68 @@ public class ReplicationManagerClient
         m_prefabs = prefabs;
     }
 
+    public void ReadReliableMessage(byte[] data)
+    {
+        if (data == null || data.Length < 6)
+            return;
+
+        using (MemoryStream stream = new MemoryStream(data))
+        using (BinaryReader reader = new BinaryReader(stream))
+        {
+            MsgType type = (MsgType)reader.ReadByte();
+
+            if (type != MsgType.ReliableReplication)
+                return;
+
+            int id = reader.ReadInt32();
+
+            ReplicationAction action = (ReplicationAction)reader.ReadByte();
+
+            GameObject go = m_linking.Find(id);
+
+            if (action == ReplicationAction.Destroy)
+            {
+                m_destroyedObjects.Add(id);
+
+                if (go != null)
+                {
+                    UnityEngine.Object.Destroy(go);
+                    m_linking.Unregister(id);
+                }
+
+                return;
+            }
+
+            if (action != ReplicationAction.Create)
+                return;
+
+            if (m_destroyedObjects.Contains(id))
+                return;
+
+            byte prefabType = reader.ReadByte();
+
+            if (prefabType >= m_prefabs.Length || m_prefabs[prefabType] == null)
+            {
+                return;
+            }
+
+            if (go != null)
+                return;
+
+            go = UnityEngine.Object.Instantiate(m_prefabs[prefabType]);
+
+            NetObject netObject = go.GetComponent<NetObject>();
+
+            netObject.id = id;
+            netObject.prefabType = prefabType;
+
+            m_linking.Register(go, id);
+
+            OnCreated?.Invoke(netObject);
+
+            netObject.Read(reader);
+        }
+    }
 
     public void ReadPacket(BinaryReader reader)
     {
@@ -31,6 +95,8 @@ public class ReplicationManagerClient
             GameObject go = m_linking.Find(id);
             if (action == ReplicationAction.Destroy)
             {
+                m_destroyedObjects.Add(id);
+
                 if (go != null)
                 { 
                     UnityEngine.Object.Destroy(go);
@@ -39,19 +105,26 @@ public class ReplicationManagerClient
                 continue; // unknown ID, already gone
             }
             byte type = reader.ReadByte();
-            // Create, or an Update whose Create was lost
-            if (go == null)
+            int stateLength = reader.ReadInt32();
+
+            if (stateLength < 0 || stateLength > reader.BaseStream.Length - reader.BaseStream.Position)
             {
-                go = UnityEngine.Object.Instantiate(m_prefabs[type]);
-                go.GetComponent<NetObject>().id = id;
-                go.GetComponent<NetObject>().prefabType = type;
-
-                m_linking.Register(go, id);
-
-                NetObject netObject = go.GetComponent<NetObject>();
-                OnCreated(netObject);
+                return;
             }
-            go.GetComponent<NetObject>().Read(reader);
+
+            byte[] state = reader.ReadBytes(stateLength);
+
+            if (m_destroyedObjects.Contains(id))
+                continue;
+
+            if (go == null)
+                continue;
+            using (MemoryStream stateStream = new MemoryStream(state))
+
+            using (BinaryReader stateReader = new BinaryReader(stateStream))
+            {
+                go.GetComponent<NetObject>().Read(stateReader);
+            }
         }
     }
 }

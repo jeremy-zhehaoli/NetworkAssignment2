@@ -33,7 +33,23 @@ using System.IO;
         public byte[] WritePacket()                                 // once per tick, null when nothing waits
         {
             if (m_unacked.Count == 0) return null;
-            int count = Math.Min(m_unacked.Count, 32);              // under 1200 bytes, Lab 7 slide 17
+            int count = 0;
+            int packetSize = 5;
+
+            while (count < m_unacked.Count && count < 32)
+            {
+                int messageSize = 6 + m_unacked[count].data.Length;
+
+                if (packetSize + messageSize > 1190)
+                    break;
+
+                packetSize += messageSize;
+
+                count++;
+            }
+
+            if (count == 0)
+                return null;
             MemoryStream stream = new MemoryStream();
             BinaryWriter writer = new BinaryWriter(stream);
             writer.Write((byte)m_type);

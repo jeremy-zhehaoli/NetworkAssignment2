@@ -12,7 +12,11 @@ public enum MsgType : byte
     Text = 1,    
     Player = 2,   
     Replication = 3,
-    Shoot = 4
+    Shoot = 4,
+    Events = 5,
+    Input = 6,
+    AckOnly = 7,
+    ReliableReplication = 8
 }
 public enum ReplicationAction : byte 
 { 
