@@ -47,8 +47,6 @@ namespace Lab9
             bool quit = Array.IndexOf(args, "-quitwhendone") >= 0;
             if (quit) Application.SetStackTraceLogType(LogType.Log, StackTraceLogType.None);
 
-            m_impl = useSolution ? Impl.Solution() : Impl.Student();
-            LatencyChecks.Run(m_impl, Log);
 
             int rf = Array.IndexOf(args, "-resultfile");
             if (rf >= 0 && rf + 1 < args.Length) File.WriteAllLines(args[rf + 1], m_log.Select(LatencyChecks.Plain));

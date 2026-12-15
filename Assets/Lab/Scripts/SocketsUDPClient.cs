@@ -799,31 +799,6 @@ public class SocketsUDPClient : MonoBehaviour
         return m_lastMoveDirection;
     }
 
-    //void SendLocalPlayerState()
-    //{
-    //    if (!m_joinConfirmed ||
-    //    !gameStarted ||
-    //    m_localPlayerCube == null)
-    //        return;
-
-    //    Vector3 position = m_localPlayerCube.position;
-    //    Vector3 rotation = m_localPlayerCube.eulerAngles;
-
-    //    PlayerVarsDTO dto = new PlayerVarsDTO
-    //    {
-
-    //        Posx = position.x,
-    //        Posy = position.y,
-    //        Posz = position.z,
-
-    //        Rotx = rotation.x,
-    //        Roty = rotation.y,
-    //        Rotz = rotation.z
-    //    };
-
-    //    SendPacket(Serializer.Serialize(dto));
-    //}
-
     void StartThread(ThreadStart work)
     {
         Thread t = new Thread(work);

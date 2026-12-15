@@ -1145,31 +1145,6 @@ public class SocketsUDPServer : MonoBehaviour
                     SendChatSession(from);
                 }
                 break;
-
-            //case MsgType.Player:
-            //{
-    
-            //    int netId;
-            //    if (!m_clientNetId.TryGetValue(from, out netId)) 
-            //    break;
-
-            //    GameObject player = m_linking.Find(netId);
-            //    if (player == null) break;
-
-            //    PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
-            //    Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
-
-            //    NetPlayer netPlayer = player.GetComponent<NetPlayer>();
-            //    if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
-
-            //    player.transform.SetPositionAndRotation
-            //        (
-            //        newPosition,
-            //        Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
-            //        );
-
-            //    break;
-            //}
             case MsgType.Input:
                 {
                     if (!m_worldReady || !m_knownClients.Contains(from))

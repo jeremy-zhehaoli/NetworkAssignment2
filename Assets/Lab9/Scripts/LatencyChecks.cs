@@ -60,20 +60,6 @@ namespace Lab9
             };
         }
 
-        public static Impl Solution()
-        {
-            return new Impl
-            {
-                predictor = () =>
-                {
-                    var p = new PredictedPlayerSolution();
-                    return new Predictor { position = () => p.position, setPosition = v => p.position = v, predict = p.Predict,
-                                           reconcile = p.Reconcile, pending = () => p.Pending };
-                },
-                interp = () => { var i = new InterpolationSolution(); return new Interp { raw = i, add = i.Add, at = i.At }; },
-                hits = (s, i, r) => LagCompensationSolution.Hits(s, (InterpolationSolution)i.raw, r),
-            };
-        }
     }
 
     // ------------------------------------------------------------------ one machine
