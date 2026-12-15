@@ -1,3 +1,4 @@
+using Lab9;
 using System.IO;
 using UnityEngine;
 public class NetObject : MonoBehaviour
@@ -6,6 +7,9 @@ public class NetObject : MonoBehaviour
     public byte prefabType;
     public bool isMine;
     bool m_receivedFirstState;
+    public Vector3 pos;
+    public int readTick;                                  
+    public Interpolation interpolation = new Interpolation();
     public virtual void Write(BinaryWriter w)
     {
         Vector3 position = transform.position;
@@ -22,19 +26,18 @@ public class NetObject : MonoBehaviour
 
     public virtual void Read(BinaryReader r)
     {
-        float Posx = r.ReadSingle();
-        float Posy = r.ReadSingle();
-        float Posz = r.ReadSingle();
+        pos = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+        Quaternion rot = Quaternion.Euler(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
 
-        float Rotx = r.ReadSingle();
-        float Roty = r.ReadSingle();
-        float Rotz = r.ReadSingle();
-
-        if (isMine && m_receivedFirstState) return; //To spawn with spawnPoint Coordinates
-        m_receivedFirstState = true;
-
-        transform.position = new Vector3(Posx, Posy, Posz);
-        transform.rotation = Quaternion.Euler(Rotx, Roty, Rotz);
+        if (!m_receivedFirstState)                        
+        {
+            m_receivedFirstState = true;
+            transform.position = pos;
+            transform.rotation = rot;
+        }
+        if (isMine) return; //Reconcile                                
+        interpolation.Add(readTick, pos);
+        transform.rotation = rot;
     }
 }
 

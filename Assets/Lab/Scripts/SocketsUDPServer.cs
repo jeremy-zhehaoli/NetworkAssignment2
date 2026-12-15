@@ -1,3 +1,4 @@
+using Lab9;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -10,6 +11,7 @@ using System.Threading;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.Windows;
 
 public class SocketsUDPServer : MonoBehaviour
 {
@@ -34,6 +36,8 @@ public class SocketsUDPServer : MonoBehaviour
         public readonly ReliableChannel input = new ReliableChannel(MsgType.Input);
 
         public readonly ReliableChannel replication = new ReliableChannel(MsgType.ReliableReplication);
+
+        public readonly Queue<PlayerInput> inputs = new Queue<PlayerInput>();
 
         public bool sceneReady = false;
 
@@ -108,6 +112,8 @@ public class SocketsUDPServer : MonoBehaviour
     private readonly Dictionary<EndPoint, string>
         m_chatSessions = new Dictionary<EndPoint, string>();
 
+    //Input stuff
+    ClientConnection m_inputConnection;   
     private void SendChatSession(EndPoint client)
     {
         if (!m_playerNames.ContainsKey(client))
@@ -397,10 +403,10 @@ public class SocketsUDPServer : MonoBehaviour
         if (m_worldReady)
         {
             m_sendPlayerDataTimer += Time.deltaTime;
-
-            if (m_sendPlayerDataTimer >= m_secondsBetweenUpdate)
+            if (m_sendPlayerDataTimer > 0.25f) m_sendPlayerDataTimer = 0f; //0.25 is like 250ms maximum to catch up
+            if (m_sendPlayerDataTimer >= Movement.tick)
             {
-                m_sendPlayerDataTimer = 0f;
+                m_sendPlayerDataTimer -= Movement.tick;
                 Tick();
             }
         }
@@ -415,9 +421,33 @@ public class SocketsUDPServer : MonoBehaviour
         }
         UpdateNetworkOverlay();
     }
+    void ApplyInputs()
+    {
+        foreach (var connection_ in m_connections)
+        {
+            if (!m_clientNetId.TryGetValue(connection_.Key, out int netId)) continue;
+            GameObject go = m_linking.Find(netId);
+            NetPlayer player = null;
+            if (go != null) 
+            {
+                player = go.GetComponent<NetPlayer>();
+            }
+            if (player == null) continue;
+
+            Queue<PlayerInput> queue = connection_.Value.inputs;
+            while (queue.Count > 0)                      
+            {
+                PlayerInput input = queue.Dequeue();
+                go.transform.position = Movement.Move(go.transform.position, input);
+                player.lastInput = input.number;
+            }
+        }
+    }
     void Tick()
     {
         List<byte[]> reliableMessages = m_replication.WriteReliableMessages();
+
+        ApplyInputs();
 
         foreach (var entry in m_connections)
         {
@@ -434,6 +464,7 @@ public class SocketsUDPServer : MonoBehaviour
 
         foreach (KeyValuePair<int, GameObject> keyValuePair in m_linking.Objects)
         {
+
             m_replication.MarkUpdate(keyValuePair.Key);
         }
 
@@ -908,6 +939,17 @@ public class SocketsUDPServer : MonoBehaviour
         }
 
     }
+
+    private void HandleInput(byte[] msg)
+    {
+
+        MemoryStream stream = new MemoryStream(msg);
+        BinaryReader reader = new BinaryReader(stream);
+        PlayerInput input = PlayerInput.Read(reader);
+
+        m_inputConnection.inputs.Enqueue(input);
+    }
+
     void OnPacketReceived(byte[] data, EndPoint from)
     {
         if (data == null)
@@ -1067,30 +1109,46 @@ public class SocketsUDPServer : MonoBehaviour
                 }
                 break;
 
-            case MsgType.Player:
-            {
+            //case MsgType.Player:
+            //{
     
-                int netId;
-                if (!m_clientNetId.TryGetValue(from, out netId)) 
-                break;
+            //    int netId;
+            //    if (!m_clientNetId.TryGetValue(from, out netId)) 
+            //    break;
 
-                GameObject player = m_linking.Find(netId);
-                if (player == null) break;
+            //    GameObject player = m_linking.Find(netId);
+            //    if (player == null) break;
 
-                PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
-                Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
+            //    PlayerVarsDTO dto = Serializer.DeserializePlayerVars(data);
+            //    Vector3 newPosition = new Vector3(dto.Posx, dto.Posy, dto.Posz);
 
-                NetPlayer netPlayer = player.GetComponent<NetPlayer>();
-                if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
+            //    NetPlayer netPlayer = player.GetComponent<NetPlayer>();
+            //    if (netPlayer != null && !netPlayer.AcceptClientPosition(newPosition)) break;
 
-                player.transform.SetPositionAndRotation
-                    (
-                    newPosition,
-                    Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
-                    );
+            //    player.transform.SetPositionAndRotation
+            //        (
+            //        newPosition,
+            //        Quaternion.Euler(dto.Rotx, dto.Roty, dto.Rotz)
+            //        );
 
-                break;
-            }
+            //    break;
+            //}
+            case MsgType.Input:
+                {
+                    if (!m_worldReady || !m_knownClients.Contains(from))
+                        break;
+
+                    MemoryStream stream = new MemoryStream(data);
+                    BinaryReader reader = new BinaryReader(stream);
+
+                    reader.ReadByte();                          
+
+                    m_inputConnection = connection;             
+                    connection.input.ReadPacket(reader, HandleInput);
+                    m_inputConnection = null;
+
+                    break;
+                }
 
             case MsgType.Events:
                 {

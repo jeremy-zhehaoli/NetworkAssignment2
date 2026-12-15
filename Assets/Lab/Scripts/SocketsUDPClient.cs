@@ -1,6 +1,8 @@
+using Lab9;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -9,7 +11,6 @@ using System.Threading;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using static UnityEngine.GraphicsBuffer;
-using System.Globalization;
 
 public class SocketsUDPClient : MonoBehaviour
 {
@@ -78,6 +79,11 @@ public class SocketsUDPClient : MonoBehaviour
     [SerializeField] float m_serverTimeout = 5f;    // nothing from the server in this time: it is gone
     float m_pingTimer;
     float m_lastHeardFromServer;
+
+    //Predict/Reconcile
+    PredictedPlayer m_predicted = new PredictedPlayer();
+    bool m_isPredictionReady;
+    float m_inputTimer;
 
     public bool IsRunning { get { return m_running; } }
 
@@ -253,6 +259,9 @@ public class SocketsUDPClient : MonoBehaviour
         m_localPlayerCube = null;
         m_sceneReady = false;
         m_sendPlayerDataTimer = 0f;
+        m_predicted = new PredictedPlayer(); 
+        m_isPredictionReady = false; 
+        m_inputTimer = 0f;
     }
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
@@ -273,12 +282,28 @@ public class SocketsUDPClient : MonoBehaviour
         netObject.isMine = mine;
 
         CubeRotate cubeRotate = netObject.GetComponent<CubeRotate>();
-        if (cubeRotate != null) cubeRotate.enabled = mine;
+        if (cubeRotate != null) cubeRotate.enabled = false; //Movement will come by calling Move function
 
         Rigidbody rb = netObject.GetComponent<Rigidbody>();
-        if (rb != null) rb.isKinematic = !mine;
-        if (mine) m_localPlayerCube = netObject.transform;
+        if (rb != null) rb.isKinematic = true;
+
+        if (mine) 
+        {
+            m_localPlayerCube = netObject.transform;
+            NetPlayer netPlayer = (NetPlayer)netObject;
+            if (netPlayer != null) 
+            {
+                netPlayer.OnOwnState = OnOwnPlayerState;
+            }
+
+        }
     }
+    void OnOwnPlayerState(Vector3 serverPosition, int lastInput)
+    {
+        m_predicted.Reconcile(serverPosition, lastInput);
+        m_isPredictionReady = true;                         
+    }
+
     void Update()
     {
         byte[] data;
@@ -328,13 +353,34 @@ public class SocketsUDPClient : MonoBehaviour
 
             if (m_localPlayerCube != null)
             {
-                m_sendPlayerDataTimer += Time.deltaTime;
+                
 
-                if (m_sendPlayerDataTimer >= m_secondsBetweenUpdate)
-                {
-                    m_sendPlayerDataTimer = 0f;
-                    SendLocalPlayerState();
-                }
+
+                    if (m_sceneReady && m_replication != null)
+                    {
+                        
+                        if (m_localPlayerCube != null && m_isPredictionReady) //owned player
+                        {
+                            m_inputTimer += Time.deltaTime;
+                            if (m_inputTimer > 0.25f) m_inputTimer = 0f;
+                            if (m_inputTimer >= Movement.tick) 
+                            {
+                                m_inputTimer -= Movement.tick; 
+                                InputTick(); 
+                            }
+                            m_localPlayerCube.position = Vector3.MoveTowards( m_localPlayerCube.position, m_predicted.position, Movement.speed * Time.deltaTime ); //smoothing mvement
+                    }
+
+                        m_replication.clock.Update(Time.deltaTime); //other client's
+                        foreach (KeyValuePair<int, GameObject> kv in m_linking.Objects)
+                        {
+                            if (kv.Value == null) continue;
+                            NetPlayer player = kv.Value.GetComponent<NetPlayer>();
+                            if (player == null || player.isMine || player.interpolation.Count == 0) continue;
+                            player.transform.position = player.interpolation.At(m_replication.clock.ShownTick);
+                        }
+                    }
+                
             }
 
             if (m_localPlayerCube != null)
@@ -385,6 +431,20 @@ public class SocketsUDPClient : MonoBehaviour
         UpdateNetworkOverlay();
     }
 
+    void InputTick()
+    {
+        Vector2 axes = new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
+        PlayerInput input = m_predicted.Predict(axes.x, axes.y);
+
+        using MemoryStream stream = new MemoryStream();
+        using BinaryWriter writer = new BinaryWriter(stream);
+
+        input.Write(writer);
+        m_inputChannel.Send(stream.ToArray());
+
+        FlushReliableChannel(m_inputChannel);
+    }
+    
     void ClientThread()
     {
         m_socket = StartClient();                                                    // TODO 1
@@ -715,30 +775,30 @@ public class SocketsUDPClient : MonoBehaviour
         return m_lastMoveDirection;
     }
 
-    void SendLocalPlayerState()
-    {
-        if (!m_joinConfirmed ||
-        !gameStarted ||
-        m_localPlayerCube == null)
-            return;
+    //void SendLocalPlayerState()
+    //{
+    //    if (!m_joinConfirmed ||
+    //    !gameStarted ||
+    //    m_localPlayerCube == null)
+    //        return;
 
-        Vector3 position = m_localPlayerCube.position;
-        Vector3 rotation = m_localPlayerCube.eulerAngles;
+    //    Vector3 position = m_localPlayerCube.position;
+    //    Vector3 rotation = m_localPlayerCube.eulerAngles;
 
-        PlayerVarsDTO dto = new PlayerVarsDTO
-        {
+    //    PlayerVarsDTO dto = new PlayerVarsDTO
+    //    {
 
-            Posx = position.x,
-            Posy = position.y,
-            Posz = position.z,
+    //        Posx = position.x,
+    //        Posy = position.y,
+    //        Posz = position.z,
 
-            Rotx = rotation.x,
-            Roty = rotation.y,
-            Rotz = rotation.z
-        };
+    //        Rotx = rotation.x,
+    //        Roty = rotation.y,
+    //        Rotz = rotation.z
+    //    };
 
-        SendPacket(Serializer.Serialize(dto));
-    }
+    //    SendPacket(Serializer.Serialize(dto));
+    //}
 
     void StartThread(ThreadStart work)
     {
@@ -890,7 +950,7 @@ public class SocketsUDPClient : MonoBehaviour
     Socket StartClient()
     {
         Socket socket = new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
-
+        socket.Bind(new IPEndPoint(IPAddress.Any, 0));
         return socket;   
     }
 

@@ -26,6 +26,10 @@ public class NetPlayer : NetObject
     bool m_readOnce;
     int m_lastRespawnSeen;
 
+    //Interpolation Part
+    public int lastInput = -1;
+    public System.Action<Vector3, int> OnOwnState;
+
     public bool IsAlive { get { return health > 0; } }
 
     public override void Write(BinaryWriter w)
@@ -40,6 +44,7 @@ public class NetPlayer : NetObject
         w.Write(respawnPosition.x);
         w.Write(respawnPosition.y);
         w.Write(respawnPosition.z);
+        w.Write(lastInput);
     }
 
     public override void Read(BinaryReader r)
@@ -64,6 +69,12 @@ public class NetPlayer : NetObject
             if (isMine) TeleportLocal(respawnPosition);
         }
         respawnCount = newRespawnCount;
+        lastInput = r.ReadInt32();
+        if (isMine) 
+        {
+            OnOwnState(pos, lastInput);
+        }
+
     }
 
     void TeleportLocal(Vector3 position)

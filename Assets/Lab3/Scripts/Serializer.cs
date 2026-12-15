@@ -41,6 +41,13 @@ public static class Serializer
 
         return dto;
     }
+    public static byte[] SerializeInput(Lab9.PlayerInput input)
+    {
+        MemoryStream stream = new MemoryStream();
+        BinaryWriter writer = new BinaryWriter(stream);
+        input.Write(writer);
+        return stream.ToArray();
+    }
     #endregion
 
     #region Shoot

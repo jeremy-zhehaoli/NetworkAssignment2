@@ -1,6 +1,7 @@
+using Lab9;
 using System;
-using System.IO;
 using System.Collections.Generic;
+using System.IO;
 using Unity.VisualScripting;
 using UnityEngine;
 
@@ -12,6 +13,9 @@ public class ReplicationManagerClient
     readonly HashSet<int> m_destroyedObjects = new HashSet<int>();
 
     public Action<NetObject> OnCreated;
+
+    public readonly RenderClock clock = new RenderClock();
+    public int packetTick;
 
     public ReplicationManagerClient(LinkingContext linking, GameObject[] prefabs)
     {
@@ -78,6 +82,7 @@ public class ReplicationManagerClient
 
             OnCreated?.Invoke(netObject);
 
+            netObject.readTick = packetTick;
             netObject.Read(reader);
         }
     }
@@ -87,6 +92,10 @@ public class ReplicationManagerClient
         int sequence = reader.ReadInt32();
         if (sequence <= m_lastSequence) return; // older than what we have
         m_lastSequence = sequence;
+
+        packetTick = sequence;
+        clock.OnPacket(sequence);
+
         int count = reader.ReadInt32();
         for (int i = 0; i < count; i++)
         {
@@ -107,6 +116,7 @@ public class ReplicationManagerClient
             byte type = reader.ReadByte();
             int stateLength = reader.ReadInt32();
 
+
             if (stateLength < 0 || stateLength > reader.BaseStream.Length - reader.BaseStream.Position)
             {
                 return;
@@ -123,7 +133,9 @@ public class ReplicationManagerClient
 
             using (BinaryReader stateReader = new BinaryReader(stateStream))
             {
-                go.GetComponent<NetObject>().Read(stateReader);
+                NetObject netObj = go.GetComponent<NetObject>();
+                netObj.readTick = sequence;
+                netObj.Read(stateReader);
             }
         }
     }
