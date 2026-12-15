@@ -27,6 +27,9 @@ public class SocketsUDPClient : MonoBehaviour
 
     Socket m_socket;                                          // the only socket
     EndPoint m_serverEndPoint;                                // where your messages go
+    NetSim m_sim;
+    volatile bool m_joinPending;
+    float m_joinTimer;
     readonly List<Thread> m_threads = new List<Thread>();
     readonly ConcurrentQueue<byte[]> m_inbox = new ConcurrentQueue<byte[]>();
     readonly List<string> m_log = new List<string>();
@@ -57,6 +60,8 @@ public class SocketsUDPClient : MonoBehaviour
 
     [SerializeField] KeyCode m_shootKey = KeyCode.F;
     Vector3 m_lastMoveDirection = Vector3.forward;
+    [SerializeField] AudioClip m_shotSound;
+    float m_lastLocalShot = -999f;
 
     //Ping / timeout
     [SerializeField] float m_pingInterval = 1f;     // send PING: every second
@@ -64,12 +69,23 @@ public class SocketsUDPClient : MonoBehaviour
     float m_pingTimer;
     float m_lastHeardFromServer;
 
+    [SerializeField] float m_rttPingInterval = 0.25f;
+    [SerializeField] float m_statsWindow = 5f;
+    struct PingRecord { public int sequence; public float sentAt; public bool answered; }
+    readonly List<PingRecord> m_pings = new List<PingRecord>();
+    readonly Queue<(float time, int sequence)> m_replicationReceived = new Queue<(float, int)>();
+    int m_pingSequence;
+    float m_rtt = -1f;
+    float m_pingLoss = -1f;
+    float m_replicationLoss = -1f;
+
     public bool IsRunning { get { return m_running; } }
 
     void Start()
     {
         Application.runInBackground = true;
         ParseCommandLine();
+        SimulatorPanel.Show();
         if (autoStart) StartNetwork();
     }
 
@@ -83,6 +99,7 @@ public class SocketsUDPClient : MonoBehaviour
         m_lastHeardFromServer = Time.realtimeSinceStartup;
 
         m_PlayerNetId = 0;
+        ResetStats();
 
         StartThread(ClientThread);
     }
@@ -96,9 +113,12 @@ public class SocketsUDPClient : MonoBehaviour
         m_playerList = "";
 
         m_PlayerNetId = 0;
+        m_joinPending = false;
 
+        m_sim = null;
         if (m_socket != null) { try { m_socket.Close(); } catch { } m_socket = null; }
         ResetWorld();
+        ResetStats();
         Thread[] threads;
         lock (m_threads) { threads = m_threads.ToArray(); m_threads.Clear(); }
         foreach (Thread t in threads) if (t != Thread.CurrentThread) t.Join(500);
@@ -126,6 +146,8 @@ public class SocketsUDPClient : MonoBehaviour
         m_linking = new LinkingContext();
         m_replication = new ReplicationManagerClient(m_linking, m_prefabs);
         m_replication.OnCreated = ApplyOwnership;
+        m_replication.OnSequence = OnReplicationSequence;
+        m_replicationReceived.Clear();
         m_localPlayerCube = null;
         m_sceneReady = false;
         m_sendPlayerDataTimer = 0f;
@@ -180,12 +202,42 @@ public class SocketsUDPClient : MonoBehaviour
 
         Rigidbody rb = netObject.GetComponent<Rigidbody>();
         if (rb != null) rb.isKinematic = !mine;
-        if (mine) m_localPlayerCube = netObject.transform;
+        if (mine)
+        {
+            m_localPlayerCube = netObject.transform;
+            ShotTell tell = netObject.GetComponent<ShotTell>();
+            if (tell == null) tell = netObject.gameObject.AddComponent<ShotTell>();
+            if (m_shotSound != null) tell.sound = m_shotSound;
+        }
     }
     void Update()
     {
         byte[] data;
-        while (m_inbox.TryDequeue(out data)) { OnPacketReceived(data); }
+        while (m_inbox.TryDequeue(out data))
+        {
+            NetDebugOverlay.CountReceived(data.Length);
+            OnPacketReceived(data);
+        }
+
+        if (m_running && m_joinPending && !m_joinConfirmed && m_socket != null && m_serverEndPoint != null)
+        {
+            m_joinTimer -= Time.deltaTime;
+            if (m_joinTimer <= 0f)
+            {
+                m_joinTimer = 0.5f;
+                SendString("JOIN:" + userName);
+            }
+        }
+
+        NetSim sim = m_sim;
+        if (sim != null)
+        {
+            SimulatorPanel.Apply(sim);
+            sim.Update();
+        }
+        SimulatorPanel.UpdateLine(sim);
+        NetDebugOverlay.NetworkedObjects = m_linking.Count;
+        UpdateStats();
 
         if (m_running)
         {
@@ -219,10 +271,10 @@ public class SocketsUDPClient : MonoBehaviour
             // Keep telling the server we are still here
             m_pingTimer += Time.deltaTime;
 
-            if (m_pingTimer >= m_pingInterval)
+            if (m_pingTimer >= Mathf.Min(m_pingInterval, m_rttPingInterval))
             {
                 m_pingTimer = 0f;
-                SendString("PING:");
+                SendPing();
             }
 
             // Same trick the other way: if the server stops sending, it is gone
@@ -242,6 +294,7 @@ public class SocketsUDPClient : MonoBehaviour
 
         m_serverEndPoint = ServerEndPoint();                                         // TODO 2
         if (m_serverEndPoint == null) { WarnTodo(2, "ServerEndPoint() returned null"); return; }
+        m_sim = new NetSim(m_socket);
 
         Log("[CLIENT] Ready, server is " + m_serverEndPoint);
 
@@ -257,6 +310,7 @@ public class SocketsUDPClient : MonoBehaviour
         {
             int sent = SendRaw(m_socket, payload, m_serverEndPoint);                 // TODO 4
             if (sent < 0) WarnTodo(4, "SendRaw() is not implemented yet");
+            else NetDebugOverlay.CountSent(payload.Length);
         }
         catch (SocketException e) { Log("[CLIENT] Send failed: " + e.SocketErrorCode); }
         catch (ObjectDisposedException) { }
@@ -265,6 +319,108 @@ public class SocketsUDPClient : MonoBehaviour
     public void SendString(string text)
     {
         SendPacket(Serializer.SerializeText(text));
+    }
+
+    void SendImmediate(string text)
+    {
+        if (m_socket == null || m_serverEndPoint == null) return;
+        try { m_socket.SendTo(Serializer.SerializeText(text), m_serverEndPoint); }
+        catch (SocketException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    void SendPing()
+    {
+        int sequence = m_pingSequence++;
+        m_pings.Add(new PingRecord { sequence = sequence, sentAt = Time.realtimeSinceStartup });
+        int rtt = m_rtt < 0f ? -1 : Mathf.RoundToInt(m_rtt * 1000f);
+        SendString("PING:" + sequence + ":" + rtt);
+    }
+
+    void OnPong(string text)
+    {
+        int sequence;
+        if (!int.TryParse(text.Substring("PONG:".Length), out sequence)) return;
+
+        for (int i = 0; i < m_pings.Count; i++)
+        {
+            if (m_pings[i].sequence != sequence) continue;
+            if (m_pings[i].answered) return;
+
+            PingRecord record = m_pings[i];
+            record.answered = true;
+            m_pings[i] = record;
+
+            float sample = Time.realtimeSinceStartup - record.sentAt;
+            m_rtt = m_rtt < 0f ? sample : Mathf.Lerp(m_rtt, sample, 0.125f);
+            return;
+        }
+    }
+
+    void OnReplicationSequence(int sequence)
+    {
+        m_replicationReceived.Enqueue((Time.realtimeSinceStartup, sequence));
+    }
+
+    void UpdateStats()
+    {
+        float now = Time.realtimeSinceStartup;
+
+        while (m_pings.Count > 0 && now - m_pings[0].sentAt > m_statsWindow + 2f)
+            m_pings.RemoveAt(0);
+
+        float wait = Mathf.Max(1f, m_rtt * 3f);
+        int total = 0, lost = 0;
+        foreach (PingRecord record in m_pings)
+        {
+            float age = now - record.sentAt;
+            if (age > m_statsWindow + wait) continue;
+            if (!record.answered && age < wait) continue;
+            total++;
+            if (!record.answered) lost++;
+        }
+        m_pingLoss = total > 0 ? (float)lost / total : -1f;
+
+        while (m_replicationReceived.Count > 0 && now - m_replicationReceived.Peek().time > m_statsWindow)
+            m_replicationReceived.Dequeue();
+
+        if (m_replicationReceived.Count >= 2)
+        {
+            int min = int.MaxValue, max = int.MinValue;
+            foreach (var entry in m_replicationReceived)
+            {
+                min = Mathf.Min(min, entry.sequence);
+                max = Mathf.Max(max, entry.sequence);
+            }
+            int expected = max - min + 1;
+            m_replicationLoss = Mathf.Clamp01(1f - (float)m_replicationReceived.Count / expected);
+        }
+        else m_replicationLoss = -1f;
+
+        if (!m_running)
+        {
+            NetDebugOverlay.SetLine("RTT", null);
+            NetDebugOverlay.SetLine("Loss", null);
+            return;
+        }
+
+        NetDebugOverlay.SetLine("RTT", m_rtt < 0f ? "-" : Mathf.RoundToInt(m_rtt * 1000f) + " ms");
+        NetDebugOverlay.SetLine("Loss", "ping " + Percent(m_pingLoss) + ", server -> me " + Percent(m_replicationLoss));
+    }
+
+    static string Percent(float value)
+    {
+        return value < 0f ? "-" : (value * 100f).ToString("0.0") + " %";
+    }
+
+    void ResetStats()
+    {
+        m_pings.Clear();
+        m_replicationReceived.Clear();
+        m_pingSequence = 0;
+        m_rtt = -1f;
+        m_pingLoss = -1f;
+        m_replicationLoss = -1f;
     }
     public void SendChat()
     {
@@ -317,6 +473,11 @@ public class SocketsUDPClient : MonoBehaviour
         {
             case MsgType.Text:
                 string text = Serializer.DeserializeText(data);
+                if (text.StartsWith("PONG:"))
+                {
+                    OnPong(text);
+                    return;
+                }
                 if (text == "START_THE_GAME")
                 {
                     if (!gameStarted)
@@ -411,7 +572,19 @@ public class SocketsUDPClient : MonoBehaviour
         bool key = Input.GetKeyDown(m_shootKey) && GUIUtility.keyboardControl == 0;
         if (!clicked && !key) return;
 
-        SendPacket(Serializer.SerializeShoot(GetAimDirection()));
+        NetPlayer me = m_localPlayerCube.GetComponent<NetPlayer>();
+        if (me != null)
+        {
+            if (!me.IsAlive) return;
+            if (Time.time - m_lastLocalShot < me.fireCooldown) return;
+        }
+        m_lastLocalShot = Time.time;
+
+        Vector3 aim = GetAimDirection();
+        SendPacket(Serializer.SerializeShoot(aim));
+
+        ShotTell tell = m_localPlayerCube.GetComponent<ShotTell>();
+        if (tell != null) tell.Fire(aim);
     }
 
     Vector3 GetAimDirection()
@@ -588,7 +761,7 @@ public class SocketsUDPClient : MonoBehaviour
 
             if (GUILayout.Button("Disconnect", GUILayout.Width(150)))
             {
-                SendString("LEAVE:");
+                SendImmediate("LEAVE:");
                 Disconnect();
                 m_joinConfirmed = false;
             }
@@ -622,11 +795,18 @@ public class SocketsUDPClient : MonoBehaviour
 
     void OnStarted()
     {
-        SendString("JOIN:" + userName);     
+        m_joinTimer = 0f;
+        m_joinPending = true;
     }
 
     int SendRaw(Socket socket, byte[] data, EndPoint to)
     {
+        NetSim sim = m_sim;
+        if (sim != null && SimulatorPanel.on)
+        {
+            sim.Send(data, to);
+            return data.Length;
+        }
         return socket.SendTo(data, to);   
     }
 

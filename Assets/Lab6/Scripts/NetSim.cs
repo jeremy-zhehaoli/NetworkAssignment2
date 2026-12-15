@@ -40,6 +40,7 @@ public class NetSim
 
     // Packets waiting to be sent. For the debug overlay.
     public int Pending { get { return m_queue.Count; } }
+    public int Dropped { get; private set; }
 
     // --------------------------------------------------------------------------------- TODO 4 ---
     //  Goal: do not send now. Maybe drop the packet, otherwise queue it with the time it must leave.
@@ -49,7 +50,7 @@ public class NetSim
     //  Test scene when it works:  dropChance 0.5, about 50 of 100 packets arrive
     public void Send(byte[] data, EndPoint to)
     {
-        if (Random.value < dropChance) return;                        // lost
+        if (Random.value < dropChance) { Dropped++; return; }         // lost
         float delay = latency + Random.Range(-jitter, jitter);         // jitter, may reorder
         m_queue.Add((Time.time + delay, data, to));
     }
@@ -65,8 +66,11 @@ public class NetSim
         for (int i = 0; i < m_queue.Count;)                         // in order, so no jitter means no reordering
             if (Time.time >= m_queue[i].at)
             {
-                m_socket.SendTo(m_queue[i].data, m_queue[i].to);
+                var packet = m_queue[i];
                 m_queue.RemoveAt(i);                                   // the next one moves into i
+                try { m_socket.SendTo(packet.data, packet.to); }
+                catch (SocketException) { }
+                catch (System.ObjectDisposedException) { }
             }
             else i++;
     }

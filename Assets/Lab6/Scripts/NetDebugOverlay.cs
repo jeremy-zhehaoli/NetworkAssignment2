@@ -112,7 +112,8 @@ public class NetDebugOverlay : MonoBehaviour
 
     void DrawPanel()
     {
-        GUILayout.BeginArea(new Rect(10, 10, 360, Screen.height - 20), GUI.skin.box);
+        float height = Mathf.Min(420f, Screen.height - 20f);
+        GUILayout.BeginArea(new Rect(10, Screen.height - height - 10, 360, height), GUI.skin.box);
         GUILayout.Label("<b>NETWORK</b>   (F1 hides)", new GUIStyle(GUI.skin.label) { richText = true });
         GUILayout.Label("Sent      " + s_sentRate + " packets/s, " + s_sentBytesRate + " bytes/s");
         GUILayout.Label("Received  " + s_receivedRate + " packets/s, " + s_receivedBytesRate + " bytes/s");

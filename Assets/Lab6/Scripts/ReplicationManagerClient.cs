@@ -10,6 +10,7 @@ public class ReplicationManagerClient
     int m_lastSequence = -1;
 
     public Action<NetObject> OnCreated;
+    public Action<int> OnSequence;
 
     public ReplicationManagerClient(LinkingContext linking, GameObject[] prefabs)
     {
@@ -21,6 +22,7 @@ public class ReplicationManagerClient
     public void ReadPacket(BinaryReader reader)
     {
         int sequence = reader.ReadInt32();
+        if (OnSequence != null) OnSequence(sequence);
         if (sequence <= m_lastSequence) return; // older than what we have
         m_lastSequence = sequence;
         int count = reader.ReadInt32();
