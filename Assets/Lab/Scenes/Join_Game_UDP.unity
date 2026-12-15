@@ -154,9 +154,9 @@ MonoBehaviour:
   port: 9050
   userName: Player
   autoStart: 0
-  simLatency: 0
-  simJitter: 0
-  simDropChance: 0
+  simLatency: 0.1
+  simJitter: 0.03
+  simDropChance: 0.1
   tcpChatClient: {fileID: 167353102}
   m_prefabs:
   - {fileID: 2031601511783697134, guid: 73ee6fbfc3bc79449bd8ecfd480215e2, type: 3}

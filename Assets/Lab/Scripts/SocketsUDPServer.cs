@@ -59,9 +59,11 @@ public class SocketsUDPServer : MonoBehaviour
 
     Socket m_socket;                                                       // the only socket
     NetSim m_sim;
-    [SerializeField] float simLatency = 0f;
-    [SerializeField] float simJitter = 0f;
-    [SerializeField] float simDropChance = 0f;
+    [SerializeField] float simLatency = 0.1f;
+    [SerializeField] float simJitter = 0.03f;
+    [SerializeField] float simDropChance = 0.1f;
+    readonly HashSet<string> m_clientOverlayLines = new HashSet<string>();
+    [SerializeField] bool m_showOverlayInGame = true;
     readonly HashSet<EndPoint> m_knownClients = new HashSet<EndPoint>();   // your client list
     readonly Dictionary<EndPoint, ClientConnection> m_connections = new Dictionary<EndPoint, ClientConnection>(); //reliable UDP
     float m_reliableTimer = 0f;
@@ -235,6 +237,10 @@ public class SocketsUDPServer : MonoBehaviour
         NetDebugOverlay.SetLine("Server Pending ACKs", null);
         NetDebugOverlay.SetLine("Server Sim Queue", null);
 
+        foreach (string line in m_clientOverlayLines)
+            NetDebugOverlay.SetLine(line, null);
+        m_clientOverlayLines.Clear();
+
         Log("[SERVER] Stopped");
     }
 
@@ -270,6 +276,12 @@ public class SocketsUDPServer : MonoBehaviour
             return;
 
         Reset_();
+
+        if (m_showOverlayInGame)
+        {
+            NetDebugOverlay overlay = GetComponent<NetDebugOverlay>();
+            if (overlay != null) overlay.visible = true;
+        }
 
         List<EndPoint> clients;
         lock (m_knownClients) { clients = new List<EndPoint>(m_playerNames.Keys); }
@@ -521,6 +533,7 @@ public class SocketsUDPServer : MonoBehaviour
 
         float totalRtt = 0f;
         int connections = 0;
+        HashSet<string> clientLines = new HashSet<string>();
 
         foreach (var entry in m_connections)
         {
@@ -528,6 +541,13 @@ public class SocketsUDPServer : MonoBehaviour
 
             if (!m_knownClients.Contains(entry.Key))
                 continue;
+
+            string clientName;
+            if (!m_playerNames.TryGetValue(entry.Key, out clientName)) clientName = entry.Key.ToString();
+            string lineKey = "Client " + clientName + " (" + entry.Key + ")";
+            NetDebugOverlay.SetLine(lineKey, "RTT " + (connection.delivery.rtt * 1000f).ToString("F1") + " ms, loss " +
+                                             (connection.delivery.Loss * 100f).ToString("F1") + "%");
+            clientLines.Add(lineKey);
 
             inFlight += connection.delivery.InFlight;
 
@@ -547,6 +567,11 @@ public class SocketsUDPServer : MonoBehaviour
 
             connections++;
         }
+
+        foreach (string line in m_clientOverlayLines)
+            if (!clientLines.Contains(line)) NetDebugOverlay.SetLine(line, null);
+        m_clientOverlayLines.Clear();
+        m_clientOverlayLines.UnionWith(clientLines);
 
         float averageRtt = connections > 0 ? totalRtt / connections : 0f;
 
@@ -747,9 +772,21 @@ public class SocketsUDPServer : MonoBehaviour
         {
             if (args[i] == "-port" && i + 1 < args.Length) int.TryParse(args[++i], out port);
             else if (args[i] == "-name" && i + 1 < args.Length) serverName = args[++i];
+            else if (args[i] == "-latency" && i + 1 < args.Length) simLatency = ParseSimValue(args[++i], simLatency);
+            else if (args[i] == "-jitter" && i + 1 < args.Length) simJitter = ParseSimValue(args[++i], simJitter);
+            else if (args[i] == "-loss" && i + 1 < args.Length) simDropChance = ParseSimValue(args[++i], simDropChance);
+            else if (args[i] == "-nosim") simLatency = simJitter = simDropChance = 0f;
             else if (args[i] == "-autostart") autoStart = true;
             else if (args[i] == "-noautostart") autoStart = false;
         }
+    }
+
+    static float ParseSimValue(string text, float fallback)
+    {
+        float value;
+        if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value))
+            return fallback;
+        return Mathf.Max(0f, value);
     }
 
     void OnGUI()

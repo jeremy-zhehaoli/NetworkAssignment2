@@ -29,9 +29,9 @@ public class SocketsUDPClient : MonoBehaviour
 
     Socket m_socket;                                          // the only socket
     NetSim m_sim;
-    [SerializeField] float simLatency = 0f;
-    [SerializeField] float simJitter = 0f;
-    [SerializeField] float simDropChance = 0f;
+    [SerializeField] float simLatency = 0.1f;
+    [SerializeField] float simJitter = 0.03f;
+    [SerializeField] float simDropChance = 0.1f;
     volatile bool m_joinRequested;
     EndPoint m_serverEndPoint;                                // where your messages go
     readonly List<Thread> m_threads = new List<Thread>();
@@ -73,6 +73,9 @@ public class SocketsUDPClient : MonoBehaviour
 
     [SerializeField] KeyCode m_shootKey = KeyCode.F;
     Vector3 m_lastMoveDirection = Vector3.forward;
+    [SerializeField] AudioClip m_shotSound;
+    [SerializeField] bool m_showOverlayInGame = true;
+    float m_lastLocalShot = -999f;
 
     //Ping / timeout
     [SerializeField] float m_pingInterval = 1f;     // send PING: every second
@@ -272,6 +275,12 @@ public class SocketsUDPClient : MonoBehaviour
         m_sceneReady = true;
         m_readyTimer = 0.5f;
 
+        if (m_showOverlayInGame)
+        {
+            NetDebugOverlay overlay = GetComponent<NetDebugOverlay>();
+            if (overlay != null) overlay.visible = true;
+        }
+
     }
 
 
@@ -290,6 +299,9 @@ public class SocketsUDPClient : MonoBehaviour
         if (mine) 
         {
             m_localPlayerCube = netObject.transform;
+            ShotTell tell = netObject.GetComponent<ShotTell>();
+            if (tell == null) tell = netObject.gameObject.AddComponent<ShotTell>();
+            if (m_shotSound != null) tell.sound = m_shotSound;
             NetPlayer netPlayer = (NetPlayer)netObject;
             if (netPlayer != null) 
             {
@@ -750,10 +762,22 @@ public class SocketsUDPClient : MonoBehaviour
         bool key = Input.GetKeyDown(m_shootKey) && GUIUtility.keyboardControl == 0;
         if (!clicked && !key) return;
 
-        if (m_eventsChannel != null)
+        if (m_eventsChannel == null) return;
+
+        NetPlayer me = m_localPlayerCube.GetComponent<NetPlayer>();
+        if (me != null)
         {
-            m_eventsChannel.Send(Serializer.SerializeShoot(GetAimDirection()));
+            if (!me.IsAlive) return;
+            if (Time.time - m_lastLocalShot < me.fireCooldown) return;
         }
+        m_lastLocalShot = Time.time;
+
+        Vector3 aim = GetAimDirection();
+        m_eventsChannel.Send(Serializer.SerializeShoot(aim));
+        FlushReliableChannel(m_eventsChannel);
+
+        ShotTell tell = m_localPlayerCube.GetComponent<ShotTell>();
+        if (tell != null) tell.Fire(aim);
     }
 
     Vector3 GetAimDirection()
@@ -830,7 +854,19 @@ public class SocketsUDPClient : MonoBehaviour
             else if (args[i] == "-name" && i + 1 < args.Length) userName = args[++i];
             else if (args[i] == "-autostart") autoStart = true;
             else if (args[i] == "-noautostart") autoStart = false;
+            else if (args[i] == "-latency" && i + 1 < args.Length) simLatency = ParseSimValue(args[++i], simLatency);
+            else if (args[i] == "-jitter" && i + 1 < args.Length) simJitter = ParseSimValue(args[++i], simJitter);
+            else if (args[i] == "-loss" && i + 1 < args.Length) simDropChance = ParseSimValue(args[++i], simDropChance);
+            else if (args[i] == "-nosim") simLatency = simJitter = simDropChance = 0f;
         }
+    }
+
+    static float ParseSimValue(string text, float fallback)
+    {
+        float value;
+        if (!float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value))
+            return fallback;
+        return Mathf.Max(0f, value);
     }
 
     void OnGUI()
