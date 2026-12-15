@@ -951,6 +951,7 @@ public class SocketsUDPClient : MonoBehaviour
     {
         Socket socket = new Socket(AddressFamily.InterNetwork,SocketType.Dgram,ProtocolType.Udp);
         socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+
         return socket;   
     }
 
